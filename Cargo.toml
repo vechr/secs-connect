@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/secs2"]
+members = ["crates/secs2", "crates/hsms"]
 # cargo-fuzz targets need a nightly toolchain; they build on their own (`cargo +nightly fuzz`).
 exclude = ["crates/secs2/fuzz"]
 
