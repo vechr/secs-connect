@@ -1,0 +1,8 @@
+/target
+/crates/*/fuzz/target
+/crates/*/fuzz/corpus
+/crates/*/fuzz/artifacts
+/crates/*/proptest-regressions
+# Third-party manuals and equipment message definitions: local reference only, never
+# committed. crates/secs2/tests/definition_files.rs reads them when present.
+/references

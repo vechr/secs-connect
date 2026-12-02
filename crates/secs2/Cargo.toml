@@ -1,0 +1,18 @@
+[package]
+name = "secs2"
+description = "SECS-II (SEMI E5) message codec and SML text format, with no runtime dependencies"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+keywords = ["secs", "gem", "semi", "hsms", "semiconductor"]
+categories = ["encoding", "parser-implementations"]
+
+[dependencies]
+
+[dev-dependencies]
+proptest = "1.12"
+
+[lints]
+workspace = true

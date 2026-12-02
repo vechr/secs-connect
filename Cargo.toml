@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+members = ["crates/secs2"]
+# cargo-fuzz targets need a nightly toolchain; they build on their own (`cargo +nightly fuzz`).
+exclude = ["crates/secs2/fuzz"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+repository = "https://github.com/zulfikar4568/secs-connect"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
