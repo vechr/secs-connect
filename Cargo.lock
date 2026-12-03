@@ -3596,6 +3596,7 @@ dependencies = [
 name = "tester-core"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "hsms",
  "secs2",
  "serde",
