@@ -194,6 +194,21 @@ impl Hsms {
     /// [`Error::Rejected`], [`Error::Encode`], [`Error::Decode`] (reply body),
     /// [`Error::Closed`].
     pub async fn send(&self, message: Message) -> Result<Option<Message>, Error> {
+        let reply = self.send_observed(message, |_| {}).await?;
+        Ok(reply.map(|(_, message)| message))
+    }
+
+    /// As [`send`](Hsms::send), for tools that show frames: calls `sent` with the header
+    /// the moment the message is queued, and returns the reply with the header it came with.
+    ///
+    /// # Errors
+    ///
+    /// As [`send`](Hsms::send).
+    pub async fn send_observed(
+        &self,
+        message: Message,
+        sent: impl FnOnce(&Header),
+    ) -> Result<Option<(Header, Message)>, Error> {
         let inner = self.inner();
         let body = message.encode_body()?;
         let system_bytes = inner.system_bytes();
@@ -209,6 +224,7 @@ impl Hsms {
             body,
         };
         if !w_bit {
+            sent(&frame.header);
             inner.write(frame)?;
             return Ok(None);
         }
@@ -218,6 +234,7 @@ impl Hsms {
             inner,
             system_bytes,
         };
+        sent(&frame.header);
         inner.write(frame)?;
         let frame = match tokio::time::timeout(inner.config.timeouts.t3, rx).await {
             Err(_) => return Err(Error::ReplyTimeout { stream, function }),
@@ -232,7 +249,7 @@ impl Hsms {
             &frame.body,
             inner.config.decode_limits,
         )
-        .map(Some)
+        .map(|message| Some((h, message)))
         .map_err(|e| match e {
             secs2::Error::Decode(d) => Error::Decode(d),
             other => unreachable!("a 7-bit stream is always valid: {other}"),
@@ -256,13 +273,25 @@ impl Hsms {
             Some(item) => item.to_bytes()?,
             None => Vec::new(),
         };
-        let inner = self.inner();
-        inner.write(Frame {
-            header: inner.masked(Header {
-                session_id: to.header.session_id,
-                ..Header::data(0, primary.stream(), function, false, to.header.system_bytes)
-            }),
+        self.inner().write(Frame {
+            header: self.reply_header(to, function),
             body,
+        })
+    }
+
+    /// The header [`reply`](Hsms::reply) (`function` = y + 1) or [`abort`](Hsms::abort)
+    /// (`function` = 0) sends to `to`: its session id and system bytes echoed, the reply mask
+    /// applied.
+    pub fn reply_header(&self, to: &Incoming, function: u8) -> Header {
+        self.inner().masked(Header {
+            session_id: to.header.session_id,
+            ..Header::data(
+                0,
+                to.message.stream(),
+                function,
+                false,
+                to.header.system_bytes,
+            )
         })
     }
 
@@ -277,11 +306,7 @@ impl Hsms {
         if !to.message.w_bit() || !to.message.is_primary() {
             return Err(Error::NoReplyExpected);
         }
-        let inner = self.inner();
-        inner.write(Frame::control(inner.masked(Header {
-            session_id: to.header.session_id,
-            ..Header::data(0, to.message.stream(), 0, false, to.header.system_bytes)
-        })))
+        self.inner().write(Frame::control(self.reply_header(to, 0)))
     }
 
     /// Writes `bytes` to the connection as they are: length field, header and body are the

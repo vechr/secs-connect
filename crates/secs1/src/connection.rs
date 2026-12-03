@@ -259,6 +259,22 @@ impl Secs1 {
     /// [`Error::MessageTooLong`], [`Error::Encode`], [`Error::Decode`] (reply body),
     /// [`Error::Closed`].
     pub async fn send(&self, message: Message) -> Result<Option<Message>, Error> {
+        let reply = self.send_observed(message, |_| {}).await?;
+        Ok(reply.map(|(_, message)| message))
+    }
+
+    /// As [`send`](Secs1::send), for tools that show frames: calls `sent` with the first
+    /// block's header the moment the message is queued, and returns the reply with the
+    /// header of its first block.
+    ///
+    /// # Errors
+    ///
+    /// As [`send`](Secs1::send).
+    pub async fn send_observed(
+        &self,
+        message: Message,
+        sent: impl FnOnce(&Header),
+    ) -> Result<Option<(Header, Message)>, Error> {
         let inner = self.inner();
         let body = message.encode_body()?;
         if body.len() > MAX_MESSAGE_LENGTH {
@@ -276,6 +292,7 @@ impl Secs1 {
         );
         let blocks = Block::split(header, &body);
         if !w_bit {
+            sent(&blocks[0].header);
             inner.queue(blocks).await?;
             return Ok(None);
         }
@@ -285,6 +302,7 @@ impl Secs1 {
             inner,
             system_bytes,
         };
+        sent(&blocks[0].header);
         inner.queue(blocks).await?;
         // T3 runs from the last block sent to the first block of the reply (E4 §7.3.2); the
         // driver enforces T4 for the blocks after it.
@@ -340,6 +358,30 @@ impl Secs1 {
         self.answer(to, 0, &[]).await
     }
 
+    /// The first block's header [`reply`](Secs1::reply) (`function` = y + 1) or
+    /// [`abort`](Secs1::abort) (`function` = 0) sends to `to`, the reply mask applied. A
+    /// reply of more than one block numbers its blocks and sets the E-bit on the last.
+    pub fn reply_header(&self, to: &Incoming, function: u8) -> Header {
+        Header {
+            block_number: 1,
+            e_bit: true,
+            ..self.message_header(to, function)
+        }
+    }
+
+    /// The header of a reply or abort to `to`, before it is split into blocks.
+    fn message_header(&self, to: &Incoming, function: u8) -> Header {
+        let inner = self.inner();
+        inner.masked(Header::new(
+            inner.config.role.r_bit(),
+            to.header.device_id,
+            to.message.stream(),
+            function,
+            false,
+            to.header.system_bytes,
+        ))
+    }
+
     /// Sets the mask XORed into the 10-byte header of every reply and abort sent from now on,
     /// a fault injection (other system bytes, another device id, the R-bit flipped). The block
     /// number and E-bit are set per block after it, so the mask leaves them alone. All zeros
@@ -349,16 +391,8 @@ impl Secs1 {
     }
 
     async fn answer(&self, to: &Incoming, function: u8, body: &[u8]) -> Result<(), Error> {
-        let inner = self.inner();
-        let header = inner.masked(Header::new(
-            inner.config.role.r_bit(),
-            to.header.device_id,
-            to.message.stream(),
-            function,
-            false,
-            to.header.system_bytes,
-        ));
-        inner.queue(Block::split(header, body)).await
+        let header = self.message_header(to, function);
+        self.inner().queue(Block::split(header, body)).await
     }
 
     /// Ends the line for good: closes the stream and stops reopening it. Waits for the
@@ -387,7 +421,7 @@ pub(crate) struct Pending {
     function: u8,
     /// Signalled by the first block of the reply, which stops T3.
     started: Option<oneshot::Sender<()>>,
-    done: oneshot::Sender<Result<Message, Error>>,
+    done: oneshot::Sender<Result<(Header, Message), Error>>,
 }
 
 impl Pending {
@@ -498,7 +532,7 @@ impl Inner {
     ) -> Result<
         (
             oneshot::Receiver<()>,
-            oneshot::Receiver<Result<Message, Error>>,
+            oneshot::Receiver<Result<(Header, Message), Error>>,
         ),
         Error,
     > {
@@ -555,7 +589,7 @@ impl Inner {
             return Some(result);
         }
         if let Some(p) = line.pending.remove(&header.system_bytes) {
-            let _ = p.done.send(result);
+            let _ = p.done.send(result.map(|message| (*header, message)));
         }
         None
     }
