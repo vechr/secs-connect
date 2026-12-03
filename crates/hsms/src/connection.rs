@@ -123,6 +123,7 @@ impl Hsms {
             next_system_bytes: AtomicU32::new(1),
             state: state_tx,
             events: Mutex::new(Some(events_tx)),
+            reply_mask: Mutex::new([0; Header::LEN]),
         });
         tasks.push(tokio::spawn(drive(inner.clone(), acceptor, shutdown_rx)));
 
@@ -255,11 +256,12 @@ impl Hsms {
             Some(item) => item.to_bytes()?,
             None => Vec::new(),
         };
-        self.inner().write(Frame {
-            header: Header {
+        let inner = self.inner();
+        inner.write(Frame {
+            header: inner.masked(Header {
                 session_id: to.header.session_id,
                 ..Header::data(0, primary.stream(), function, false, to.header.system_bytes)
-            },
+            }),
             body,
         })
     }
@@ -275,10 +277,32 @@ impl Hsms {
         if !to.message.w_bit() || !to.message.is_primary() {
             return Err(Error::NoReplyExpected);
         }
-        self.inner().write(Frame::control(Header {
+        let inner = self.inner();
+        inner.write(Frame::control(inner.masked(Header {
             session_id: to.header.session_id,
             ..Header::data(0, to.message.stream(), 0, false, to.header.system_bytes)
-        }))
+        })))
+    }
+
+    /// Writes `bytes` to the connection as they are: length field, header and body are the
+    /// caller's. For fault injection; nothing is registered, so a reply to it arrives as
+    /// [`Event::UnexpectedReply`], and bytes that are not a valid frame make the peer close
+    /// the connection.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotSelected`], [`Error::Closed`].
+    pub fn send_raw(&self, bytes: Vec<u8>) -> Result<(), Error> {
+        trace!(len = bytes.len(), "HSMS send raw");
+        self.inner().write_bytes(bytes)
+    }
+
+    /// Sets the mask XORed into the 10-byte header of every reply and abort sent from now on:
+    /// a fault injection that sends the peer replies with, say, other system bytes
+    /// (`[0, 0, 0, 0, 0, 0, 0, 0, 0, 1]`) or another session id. All zeros (the default)
+    /// sends them as they are.
+    pub fn set_reply_mask(&self, mask: [u8; Header::LEN]) {
+        *lock(&self.inner().reply_mask) = mask;
     }
 
     /// Runs a Linktest and returns the round-trip time. With no response within T6 the
@@ -326,7 +350,8 @@ struct Pending {
 /// transaction and the connection ending cannot interleave.
 #[derive(Default)]
 struct Link {
-    writer: Option<mpsc::UnboundedSender<Frame>>,
+    /// Frames as they go on the wire.
+    writer: Option<mpsc::UnboundedSender<Vec<u8>>>,
     kill: Option<mpsc::UnboundedSender<DisconnectReason>>,
     pending: HashMap<u32, Pending>,
     order: u64,
@@ -339,6 +364,8 @@ struct Inner {
     state: watch::Sender<State>,
     /// Taken when the driver stops, so `Events::recv` ends even while handles live on.
     events: Mutex<Option<mpsc::UnboundedSender<Event>>>,
+    /// XORed into the header of every reply and abort sent; see [`Hsms::set_reply_mask`].
+    reply_mask: Mutex<[u8; Header::LEN]>,
 }
 
 /// Locks, recovering from a poisoned lock: the data stays consistent because no code
@@ -385,9 +412,28 @@ impl Inner {
 
     /// Queues a frame on the live connection.
     fn write(&self, frame: Frame) -> Result<(), Error> {
+        trace!(header = %frame.header, len = frame.body.len(), "HSMS send");
+        self.write_bytes(frame.to_bytes())
+    }
+
+    /// Queues bytes on the live connection.
+    fn write_bytes(&self, bytes: Vec<u8>) -> Result<(), Error> {
         let link = lock(&self.link);
         let writer = link.writer.as_ref().ok_or_else(|| self.not_selected())?;
-        writer.send(frame).map_err(|_| self.lost())
+        writer.send(bytes).map_err(|_| self.lost())
+    }
+
+    /// `header` with the reply mask applied.
+    fn masked(&self, header: Header) -> Header {
+        let mask = *lock(&self.reply_mask);
+        if mask == [0; Header::LEN] {
+            return header;
+        }
+        let mut bytes = header.to_bytes();
+        for (b, m) in bytes.iter_mut().zip(mask) {
+            *b ^= m;
+        }
+        Header::from_bytes(bytes)
     }
 
     /// Opens a transaction under `system_bytes`.
@@ -760,11 +806,11 @@ async fn read_loop(
 
 async fn write_loop(
     mut wr: OwnedWriteHalf,
-    mut rx: mpsc::UnboundedReceiver<Frame>,
+    mut rx: mpsc::UnboundedReceiver<Vec<u8>>,
     kill: mpsc::UnboundedSender<DisconnectReason>,
 ) {
-    while let Some(frame) = rx.recv().await {
-        if let Err(e) = write_frame(&mut wr, &frame).await {
+    while let Some(bytes) = rx.recv().await {
+        if let Err(e) = wr.write_all(&bytes).await {
             let _ = kill.send(DisconnectReason::Io(e.to_string()));
             return;
         }

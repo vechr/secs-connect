@@ -195,3 +195,33 @@ async fn sending_without_a_line_fails_at_once() {
     );
     host.close().await;
 }
+
+#[tokio::test]
+async fn a_reply_mask_sends_replies_that_match_nothing() {
+    init_tracing();
+    let (a, b) = tokio::io::duplex(1024);
+    let (host, mut host_events) = Secs1::attach(a, generous(config(Role::Host))).unwrap();
+    let (tool, tool_events) = Secs1::attach(b, generous(config(Role::Equipment))).unwrap();
+    // Flip the lowest system byte of every reply the tool sends.
+    tool.set_reply_mask([0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01]);
+    let tool_echo = echo(tool.clone(), tool_events);
+
+    let send = tokio::spawn({
+        let host = host.clone();
+        async move { host.send(Message::new(1, 1, true, None).unwrap()).await }
+    });
+    let reply = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(Event::UnexpectedReply(r)) = host_events.recv().await {
+                return r;
+            }
+        }
+    })
+    .await
+    .expect("the masked reply, unmatched");
+    assert_eq!((reply.message.stream(), reply.message.function()), (1, 2));
+    send.abort();
+    host.close().await;
+    tool.close().await;
+    assert_eq!(tool_echo.await.unwrap(), 1);
+}

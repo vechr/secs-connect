@@ -580,3 +580,45 @@ async fn s9_that_names_something_else_fails_nothing() {
     assert_eq!(call.await.unwrap().unwrap().unwrap().function(), 4);
     hsms.close().await;
 }
+
+#[tokio::test]
+async fn reply_mask_flips_reply_header_bits_and_zero_restores_them() {
+    let (hsms, mut events, mut peer, _l) = selected_host().await;
+    let mut primary = async |system_bytes| {
+        peer.send(&Frame::control(Header::data(1, 1, 1, true, system_bytes)))
+            .await;
+        match expect_event(&mut events, |e| matches!(e, Event::Primary(_))).await {
+            Event::Primary(incoming) => incoming,
+            _ => unreachable!(),
+        }
+    };
+    // Flip the last system byte and the W-bit.
+    let incoming = primary(4).await;
+    hsms.set_reply_mask([0, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x01]);
+    hsms.reply(&incoming, None).await.unwrap();
+    let incoming = primary(6).await;
+    hsms.set_reply_mask([0; 10]);
+    hsms.reply(&incoming, None).await.unwrap();
+
+    let flipped = peer.recv().await.header;
+    assert_eq!(
+        (flipped.system_bytes, flipped.w_bit(), flipped.function()),
+        (5, true, 2)
+    );
+    let plain = peer.recv().await.header;
+    assert_eq!((plain.system_bytes, plain.w_bit()), (6, false));
+    hsms.close().await;
+}
+
+#[tokio::test]
+async fn send_raw_writes_the_bytes_as_they_are() {
+    let (hsms, _events, mut peer, _l) = selected_host().await;
+    let frame = Frame {
+        header: Header::data(9, 2, 17, false, 0xDEAD),
+        body: vec![0x01, 0x00],
+    };
+    hsms.send_raw(frame.to_bytes()).unwrap();
+    assert_eq!(peer.recv().await, frame);
+    hsms.close().await;
+    assert!(matches!(hsms.send_raw(vec![1]), Err(Error::Closed)));
+}

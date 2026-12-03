@@ -188,6 +188,7 @@ impl Secs1 {
             next_transaction: AtomicU32::new(0),
             state: state_tx,
             events: Mutex::new(Some(events_tx)),
+            reply_mask: Mutex::new([0; Header::LEN]),
         });
         tasks.push(tokio::spawn(drive(inner.clone(), source, shutdown_rx)));
         let secs1 = Secs1 {
@@ -339,16 +340,24 @@ impl Secs1 {
         self.answer(to, 0, &[]).await
     }
 
+    /// Sets the mask XORed into the 10-byte header of every reply and abort sent from now on,
+    /// a fault injection (other system bytes, another device id, the R-bit flipped). The block
+    /// number and E-bit are set per block after it, so the mask leaves them alone. All zeros
+    /// (the default) sends replies as they are.
+    pub fn set_reply_mask(&self, mask: [u8; Header::LEN]) {
+        *lock(&self.inner().reply_mask) = mask;
+    }
+
     async fn answer(&self, to: &Incoming, function: u8, body: &[u8]) -> Result<(), Error> {
         let inner = self.inner();
-        let header = Header::new(
+        let header = inner.masked(Header::new(
             inner.config.role.r_bit(),
             to.header.device_id,
             to.message.stream(),
             function,
             false,
             to.header.system_bytes,
-        );
+        ));
         inner.queue(Block::split(header, body)).await
     }
 
@@ -403,6 +412,8 @@ pub(crate) struct Inner {
     state: watch::Sender<State>,
     /// Taken when the driver stops, so `Events::recv` ends even while handles live on.
     events: Mutex<Option<mpsc::UnboundedSender<Event>>>,
+    /// XORed into the header of every reply and abort sent; see [`Secs1::set_reply_mask`].
+    reply_mask: Mutex<[u8; Header::LEN]>,
 }
 
 /// Locks, recovering from a poisoned lock: the data stays consistent because no code
@@ -414,6 +425,19 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Inner {
+    /// `header` with the reply mask applied.
+    fn masked(&self, header: Header) -> Header {
+        let mask = *lock(&self.reply_mask);
+        if mask == [0; Header::LEN] {
+            return header;
+        }
+        let mut bytes = header.to_bytes();
+        for (b, m) in bytes.iter_mut().zip(mask) {
+            *b ^= m;
+        }
+        Header::from_bytes(bytes)
+    }
+
     /// The system bytes of a new primary (E4 R1-5): the source id, then a transaction id
     /// counting 1–65535 and wrapping back to 1.
     fn system_bytes(&self) -> u32 {

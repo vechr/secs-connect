@@ -38,7 +38,8 @@
 //!
 //! - [`Hsms`] — the handle: [`start`](Hsms::start), [`send`](Hsms::send),
 //!   [`reply`](Hsms::reply), [`abort`](Hsms::abort), [`linktest`](Hsms::linktest),
-//!   [`close`](Hsms::close), state.
+//!   [`close`](Hsms::close), state; for fault injection, [`send_raw`](Hsms::send_raw) and
+//!   [`set_reply_mask`](Hsms::set_reply_mask).
 //! - [`Events`] / [`Event`] — incoming primaries and connection events.
 //! - [`Config`], [`Mode`], [`Timeouts`], [`Quirks`] — settings.
 //! - [`Header`], [`SType`], [`SelectStatus`], [`RejectReason`], [`Frame`] — the wire
