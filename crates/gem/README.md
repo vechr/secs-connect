@@ -199,13 +199,37 @@ sent.
 | `ids` | all `U4` | ID formats, per kind |
 | `dataid` | 1 | DATAID of S2F33/S2F35 |
 | `reports`, `links` | none | defined and linked at initialization |
+| `predefined_reports` | none | reports built into the equipment (RPTIDs unique): known without S2F33 |
+| `predefined_event_reports` | none | (CEID, report) built into the equipment per event: the same RPTID may differ between events |
 | `init` | report steps on, others off | `request_online`, `set_time`, `define_reports`, `enable_alarms` |
-| `establish_retry` | 10 s | pause between refused S1F13 |
+| `establish` | `S1f13` | or `S1f1`, for equipment without S1F13: communicating once S1F2 arrives |
+| `establish_retry` | 10 s | pause between refused or unanswered attempts |
 | `unhandled` | `Abort` | or `Forward`: the application answers |
 | `control_state_svid` | none | read at initialization and by `control_state(None)` |
-| `clock` | UTC, 16 characters | the TIME sent with S2F31 |
+| `clock` | UTC, 16 characters | the TIME sent with S2F31 and S2F18 |
+| `multi_block_inquire` | off | S2F39 before S2F15/33/35/45/49 longer than 244 bytes |
 
-The transport (address, device id, T3…T8, linktest) is `hsms::Config`.
+The transport (address, device id, timers) is `hsms::Config` or `secs1::Config`.
+
+**Reports built into the equipment.** Some tools have fixed reports that the host never
+defines, documented in their GEM manual. Listed in `predefined_reports`, their S6F11 are
+decoded by VID like the host's own; `delete_all_reports` (and initialization) leaves them.
+Tools that number their fixed reports per event, so RPTID 1 of one event is not RPTID 1 of
+another, go in `predefined_event_reports`:
+
+```rust
+use gem::{GemConfig, ReportDefinition};
+
+let config = GemConfig {
+    predefined_reports: vec![ReportDefinition::new(1u32, [1001u32, 1002])],
+    predefined_event_reports: vec![
+        (500u32.into(), ReportDefinition::new(1u32, [3001u32])),   // RPTID 1 of CEID 500
+        (501u32.into(), ReportDefinition::new(1u32, [3002u32])),   // RPTID 1 of CEID 501
+    ],
+    init: gem::InitSteps { define_reports: false, ..Default::default() },
+    ..GemConfig::default()
+};
+```
 
 ## Typed messages without the host
 
@@ -260,7 +284,7 @@ that address instead.
 | `tests/equipment_messages.rs` | S6F11 acknowledged and named (narrower ID widths too), 50 reports acknowledged while the application reads nothing, no reply without W-bit, malformed reports/alarms, alarms, terminal text, S1F1, Abort vs Forward, S9 failing the named request at once, transport events, the stream ending, drop closes |
 | `tests/requests.rs` | every request: the exact message sent and the reply parsed; abort, wrong shape, T3, ID misfit, after close |
 | `tests/properties.rs` | every parser on arbitrary bodies never panics; IDs round-trip and misfit exactly per format; builders accept exactly the IDs that fit; decoding keeps every value |
-| `tests/more_messages.rs` | traces (S2F23, S6F1 acknowledged and passed on), annotated reports (S6F13, S6F17), individual reports, enabled alarms, multi-line terminal text, spooling (S2F43, S6F23), S2F21, S2F49 with nested values, variable limits, loopback, S6F5 granted, S2F17 answered with the host clock, S2F39 before long messages only when configured and nothing sent when not granted |
+| `tests/more_messages.rs` | built-in reports (unique and per event) decoded without S2F33 and kept by delete-all, S1F1 instead of S1F13; traces (S2F23, S6F1 acknowledged and passed on), annotated reports (S6F13, S6F17), individual reports, enabled alarms, multi-line terminal text, spooling (S2F43, S6F23), S2F21, S2F49 with nested values, variable limits, loopback, S6F5 granted, S2F17 answered with the host clock, S2F39 before long messages only when configured and nothing sent when not granted |
 | `tests/secs1.rs` | the host over SECS-I, against a `secs1` line in the equipment role: initialization, a three-block S6F11 decoded and acknowledged, alarms, requests, unhandled primaries aborted, line loss, `start` with a `secs1::Config` over TCP/IP |
 | `tests/interop.rs` | against an independent open-source GEM equipment (Python): full initialization accepted, a collection event decoded with the VIDs defined, an alarm, a host command (HCACK 4 and 1), S6F15, S2F29, an unsupported request refused with S9F5 at once |
 

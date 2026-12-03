@@ -65,6 +65,8 @@ pub(crate) struct Shared {
     pub received: mpsc::UnboundedSender<Message>,
     pub selected: watch::Sender<bool>,
     pub shutdown: watch::Sender<bool>,
+    /// Woken when the host starts or stops a trace.
+    pub traces_changed: tokio::sync::Notify,
     conn: tokio::sync::Mutex<Option<Conn>>,
     generation: AtomicU64,
     system: AtomicU32,
@@ -88,6 +90,7 @@ impl Shared {
             received,
             selected: watch::channel(false).0,
             shutdown: watch::channel(false).0,
+            traces_changed: tokio::sync::Notify::new(),
             conn: tokio::sync::Mutex::new(None),
             generation: AtomicU64::new(0),
             system: AtomicU32::new(0),
@@ -522,14 +525,34 @@ async fn data(shared: &Arc<Shared>, frame: Frame, generation: u64) -> Flow {
         },
     };
     let response = resolve(shared, &message, response);
-    act(shared, &h, response, generation).await
+    let flow = act(shared, &h, response, generation).await;
+    // After S6F24 with RSDC 0: the spooled messages, in order.
+    let spooled = std::mem::take(&mut shared.model().spool_to_send);
+    if !spooled.is_empty() {
+        let shared = shared.clone();
+        tokio::spawn(async move {
+            for message in spooled {
+                if let Err(e) = shared.transact(message).await {
+                    debug!(error = %e, "spooled message not delivered");
+                    break;
+                }
+            }
+        });
+    }
+    flow
 }
 
 /// Replaces [`Response::Default`], at any depth, by the model's answer, applying its
 /// effect now.
 fn resolve(shared: &Shared, message: &Message, response: Response) -> Response {
     match response {
-        Response::Default => shared.model().respond(message),
+        Response::Default => {
+            let response = shared.model().respond(message);
+            if (message.stream(), message.function()) == (2, 23) {
+                shared.traces_changed.notify_one();
+            }
+            response
+        }
         Response::Delay(delay, inner) => {
             Response::Delay(delay, Box::new(resolve(shared, message, *inner)))
         }

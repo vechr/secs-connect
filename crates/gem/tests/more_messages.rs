@@ -376,3 +376,65 @@ async fn without_the_setting_no_inquire_is_sent() {
     assert!(call.await.unwrap().unwrap().is_ok());
     host.close().await;
 }
+
+#[tokio::test]
+async fn built_in_reports_are_decoded_without_s2f33() {
+    let mut eq = Equipment::start().await;
+    let (host, mut events) = ready_host(&mut eq, |c| {
+        c.predefined_reports = vec![gem::ReportDefinition::new(1u32, [10u32, 11])];
+        // The equipment numbers its reports per event: RPTID 1 of event 500 is another one.
+        c.predefined_event_reports =
+            vec![(500u32.into(), gem::ReportDefinition::new(1u32, [20u32]))];
+    })
+    .await;
+    // Nothing is defined at initialization: the reports are already there.
+    eq.quiet(Duration::from_millis(200)).await;
+
+    eq.send("S6F11 W <L [3] <U4 1> <U4 400> <L [1] <L [2] <U4 1> <L [2] <U1 1> <U1 2>>>>>")
+        .await;
+    let GemEvent::Collection(e) =
+        expect_event(&mut events, |e| matches!(e, GemEvent::Collection(_))).await
+    else {
+        unreachable!()
+    };
+    assert_eq!(e.value(&11u32.into()), Some(&Item::u1(2)));
+
+    eq.send("S6F11 W <L [3] <U4 2> <U4 500> <L [1] <L [2] <U4 1> <L [1] <U1 9>>>>>")
+        .await;
+    let GemEvent::Collection(e) =
+        expect_event(&mut events, |e| matches!(e, GemEvent::Collection(_))).await
+    else {
+        unreachable!()
+    };
+    assert_eq!(e.value(&20u32.into()), Some(&Item::u1(9)));
+
+    // Deleting the host's reports leaves the built-in ones.
+    let call = tokio::spawn({
+        let host = host.clone();
+        async move { host.delete_all_reports().await }
+    });
+    eq.answer("S2F33", "S2F34 <B 0>").await;
+    call.await.unwrap().unwrap();
+    assert!(host.reports().get(&1u32.into()).is_some());
+    host.close().await;
+}
+
+#[tokio::test]
+async fn communications_can_be_established_with_s1f1() {
+    let mut eq = Equipment::start().await;
+    let (host, mut events) = host_with(&eq, |c| c.establish = gem::Establish::S1f1).await;
+    eq.answer("S1F1", "S1F0").await; // not yet
+    eq.answer("S1F1", r#"S1F2 <L [2] <A "OLD-TOOL"> <A "0.9">>"#)
+        .await;
+    let GemEvent::Initialized(report) =
+        expect_event(&mut events, |e| matches!(e, GemEvent::Initialized(_))).await
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        (report.online.mdln.as_str(), report.establish_attempts),
+        ("OLD-TOOL", 2)
+    );
+    assert_eq!(host.comm_state(), gem::CommState::Communicating);
+    host.close().await;
+}

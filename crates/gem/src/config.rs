@@ -39,6 +39,17 @@ impl Default for InitSteps {
     }
 }
 
+/// How the host establishes communications at initialization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Establish {
+    /// S1F13 until COMMACK 0, as E30 requires. The default.
+    #[default]
+    S1f13,
+    /// S1F1 until it is answered with S1F2: for equipment that is not GEM-compliant and
+    /// does not implement S1F13 (EQS `HOST_CONNECT_TRANSACTION` S1F1).
+    S1f1,
+}
+
 /// What to do with a primary from the equipment that the GEM layer does not handle itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unhandled {
@@ -68,10 +79,18 @@ pub struct GemConfig {
     pub dataid: Id,
     /// Reports to define at initialization.
     pub reports: Vec<ReportDefinition>,
+    /// Reports built into the equipment, with RPTIDs unique across the tool: known to the
+    /// host without S2F33, so their event reports are decoded by VID. Default none.
+    pub predefined_reports: Vec<ReportDefinition>,
+    /// Reports built into the equipment per event, as (CEID, report): the same RPTID may
+    /// mean other VIDs for another event. Default none.
+    pub predefined_event_reports: Vec<(Id, ReportDefinition)>,
     /// Event links to make, and enable, at initialization.
     pub links: Vec<EventLink>,
     /// Optional initialization steps.
     pub init: InitSteps,
+    /// How communications are established: S1F13 (default) or S1F1.
+    pub establish: Establish,
     /// How long to wait before repeating a refused or unanswered S1F13 (E30's
     /// EstablishCommunicationsTimeout). Default 10 s.
     pub establish_retry: Duration,
@@ -95,8 +114,11 @@ impl Default for GemConfig {
             ids: IdFormats::default(),
             dataid: Id::from(1u8),
             reports: Vec::new(),
+            predefined_reports: Vec::new(),
+            predefined_event_reports: Vec::new(),
             links: Vec::new(),
             init: InitSteps::default(),
+            establish: Establish::S1f13,
             establish_retry: Duration::from_secs(10),
             unhandled: Unhandled::Abort,
             control_state_svid: None,
@@ -112,8 +134,11 @@ impl fmt::Debug for GemConfig {
             .field("ids", &self.ids)
             .field("dataid", &self.dataid)
             .field("reports", &self.reports)
+            .field("predefined_reports", &self.predefined_reports)
+            .field("predefined_event_reports", &self.predefined_event_reports)
             .field("links", &self.links)
             .field("init", &self.init)
+            .field("establish", &self.establish)
             .field("establish_retry", &self.establish_retry)
             .field("unhandled", &self.unhandled)
             .field("control_state_svid", &self.control_state_svid)

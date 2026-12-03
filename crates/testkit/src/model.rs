@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hsms::S9Error;
 use secs2::{Format, Item, Message};
@@ -90,6 +90,37 @@ pub(crate) struct AlarmDef {
     pub clear_event: Option<Id>,
 }
 
+/// A trace the host started with S2F23.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trace {
+    /// DSPER, the sample period.
+    pub period: Duration,
+    /// TOTSMP, the samples to take in all.
+    pub total_samples: u32,
+    /// REPGSZ, the samples per S6F1.
+    pub group_size: u32,
+    /// The status variables sampled.
+    pub svids: Vec<Id>,
+    /// The samples taken so far.
+    pub samples_taken: u32,
+}
+
+/// A trace being run: when the next sample is due, and the samples not yet sent.
+#[derive(Debug, Clone)]
+pub(crate) struct TraceRun {
+    pub due: tokio::time::Instant,
+    pub pending: Vec<Item>,
+}
+
+/// The limit capability of a variable, as declared by the builder: UNITS, LIMITMIN,
+/// LIMITMAX.
+#[derive(Debug, Clone)]
+pub(crate) struct LimitCapability {
+    pub units: String,
+    pub min: Item,
+    pub max: Item,
+}
+
 /// What the host has done to the simulated tool so far, as [`Equipment::state`] returns it.
 ///
 /// [`Equipment::state`]: crate::Equipment::state
@@ -115,8 +146,17 @@ pub struct State {
     pub clock: Option<String>,
     /// Terminal text from the host (S10F3, S10F5), oldest first: (TID, lines).
     pub terminal: Vec<(u8, Vec<String>)>,
-    /// Remote commands from the host (S2F41), oldest first: (RCMD, parameters).
+    /// Remote commands from the host (S2F41, S2F49, S2F21), oldest first: (RCMD,
+    /// parameters).
     pub commands: Vec<(String, Vec<(String, Item)>)>,
+    /// Traces running (S2F23), by TRID.
+    pub traces: BTreeMap<Id, Trace>,
+    /// Streams to spool (S2F43): STRID → FCNIDs, empty for every function.
+    pub spooling: BTreeMap<u8, Vec<u8>>,
+    /// Messages spooled while the host could not be reached, oldest first.
+    pub spool: Vec<Message>,
+    /// Variable limits defined by S2F45: VID → LIMITID → (UPPERDB, LOWERDB).
+    pub limits: BTreeMap<Id, BTreeMap<u8, (Item, Item)>>,
 }
 
 /// The simulated tool: its definitions and its state.
@@ -132,6 +172,10 @@ pub(crate) struct Model {
     pub events: Vec<EventDef>,
     pub alarms: Vec<AlarmDef>,
     pub commands: HashMap<String, u8>,
+    pub limit_capabilities: BTreeMap<Id, LimitCapability>,
+    pub trace_runs: BTreeMap<Id, TraceRun>,
+    /// Spooled messages to transmit once S6F24 is sent.
+    pub spool_to_send: Vec<Message>,
     pub dataid: u32,
     pub state: State,
 }
@@ -149,6 +193,9 @@ impl Default for Model {
             events: Vec::new(),
             alarms: Vec::new(),
             commands: HashMap::new(),
+            limit_capabilities: BTreeMap::new(),
+            trace_runs: BTreeMap::new(),
+            spool_to_send: Vec::new(),
             dataid: 0,
             state: State {
                 communicating: false,
@@ -162,6 +209,10 @@ impl Default for Model {
                 clock: None,
                 terminal: Vec::new(),
                 commands: Vec::new(),
+                traces: BTreeMap::new(),
+                spooling: BTreeMap::new(),
+                spool: Vec::new(),
+                limits: BTreeMap::new(),
             },
         }
     }
@@ -497,22 +548,39 @@ impl Model {
                 }
                 ack(0)
             }
+            (2, 21) => {
+                let rcmd = text(body.ok_or(Illegal)?)?;
+                let cmda = self.command_ack(&rcmd);
+                self.state.commands.push((rcmd, Vec::new()));
+                ack(cmda)
+            }
+            (2, 23) => self.trace(list(body)?)?,
+            (2, 25) => match body {
+                Some(abs @ Item::Binary(_)) => Response::reply(abs.clone()),
+                _ => return Err(Illegal),
+            },
+            (2, 39) => {
+                pair(body.ok_or(Illegal)?)?;
+                ack(0)
+            }
             (2, 41) => {
                 let (rcmd, params) = pair(body.ok_or(Illegal)?)?;
-                let rcmd = text(rcmd)?;
-                let params = params
-                    .as_list()
-                    .ok_or(Illegal)?
-                    .iter()
-                    .map(|p| pair(p).and_then(|(n, v)| Ok((text(n)?, v.clone()))))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let hcack = if self.state.control_state != ControlState::OnlineRemote {
-                    2
-                } else {
-                    self.commands.get(&rcmd).copied().unwrap_or(1)
+                self.host_command(rcmd, params)?
+            }
+            (2, 43) => self.reset_spooling(list(body)?)?,
+            (2, 45) => self.define_limits(list(body)?)?,
+            (2, 47) => {
+                let wanted = match ids(body)? {
+                    all if all.is_empty() => self.limit_capabilities.keys().cloned().collect(),
+                    some => some,
                 };
-                self.state.commands.push((rcmd, params));
-                Response::reply(Item::list([Item::binary_byte(hcack), Item::empty_list()]))
+                Response::reply(Item::list(wanted.iter().map(|vid| self.limit_entry(vid))))
+            }
+            (2, 49) => {
+                let [_dataid, _objspec, rcmd, params] = list(body)? else {
+                    return Err(Illegal);
+                };
+                self.host_command(rcmd, params)?
             }
             (5, 3) => {
                 let (aled, alid) = pair(body.ok_or(Illegal)?)?;
@@ -548,9 +616,29 @@ impl Model {
                 let ceid = id(body.ok_or(Illegal)?)?;
                 Response::reply(self.report_body(&ceid))
             }
+            (6, 17) => {
+                let ceid = id(body.ok_or(Illegal)?)?;
+                Response::reply(self.annotated_body(&ceid))
+            }
             (6, 19) => {
                 let rptid = id(body.ok_or(Illegal)?)?;
                 Response::reply(self.report_values(&rptid))
+            }
+            (6, 21) => {
+                let rptid = id(body.ok_or(Illegal)?)?;
+                Response::reply(self.annotated_values(&rptid))
+            }
+            // RSDC 0: transmit the spool (after S6F24), 1: purge it. RSDA 2 when empty.
+            (6, 23) => {
+                let rsdc = body.and_then(Item::to_u64).ok_or(Illegal)?;
+                if self.state.spool.is_empty() {
+                    return Ok(ack(2));
+                }
+                let spooled = std::mem::take(&mut self.state.spool);
+                if rsdc == 0 {
+                    self.spool_to_send = spooled;
+                }
+                ack(0)
             }
             (7, 1) => {
                 pair(body.ok_or(Illegal)?)?;
@@ -622,6 +710,342 @@ impl Model {
             (1 | 2 | 5 | 6 | 7 | 10, _) => Response::Refuse(S9Error::UnrecognizedFunction),
             _ => Response::Refuse(S9Error::UnrecognizedStream),
         })
+    }
+
+    /// The reports linked to `ceid` with their VIDs and current values:
+    /// `<L <L RPTID <L <L VID V>…>>…>`.
+    fn annotated_values(&self, rptid: &Id) -> Item {
+        let vids = self
+            .state
+            .reports
+            .get(rptid)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        Item::list(vids.iter().map(|vid| {
+            Item::list([
+                self.out(vid),
+                self.value(vid).unwrap_or_else(Item::empty_list),
+            ])
+        }))
+    }
+
+    fn annotated_body(&mut self, ceid: &Id) -> Item {
+        let dataid = self.next_dataid();
+        let rptids = self.state.links.get(ceid).cloned().unwrap_or_default();
+        Item::list([
+            dataid,
+            self.out(ceid),
+            Item::list(
+                rptids
+                    .iter()
+                    .map(|rptid| Item::list([self.out(rptid), self.annotated_values(rptid)])),
+            ),
+        ])
+    }
+
+    /// The S6F13 body for `ceid`, or `None` when the event is not enabled.
+    pub fn annotated_event_report(&mut self, ceid: &Id) -> Option<Item> {
+        if !self.state.enabled_events.contains(ceid) {
+            tracing::debug!(%ceid, "event not enabled; not sent");
+            return None;
+        }
+        Some(self.annotated_body(ceid))
+    }
+
+    /// HCACK or CMDA for `rcmd`: 2 unless on-line/remote, else the builder's code, or 1.
+    fn command_ack(&self, rcmd: &str) -> u8 {
+        if self.state.control_state != ControlState::OnlineRemote {
+            2
+        } else {
+            self.commands.get(rcmd).copied().unwrap_or(1)
+        }
+    }
+
+    /// S2F41 and S2F49: RCMD and its parameters.
+    fn host_command(&mut self, rcmd: &Item, params: &Item) -> Answer {
+        let rcmd = text(rcmd)?;
+        let params = params
+            .as_list()
+            .ok_or(Illegal)?
+            .iter()
+            .map(|p| pair(p).and_then(|(n, v)| Ok((text(n)?, v.clone()))))
+            .collect::<Result<Vec<_>, _>>()?;
+        let hcack = self.command_ack(&rcmd);
+        self.state.commands.push((rcmd, params));
+        Ok(Response::reply(Item::list([
+            Item::binary_byte(hcack),
+            Item::empty_list(),
+        ])))
+    }
+
+    /// S2F23. TIAACK 1: no SVIDs; 3: DSPER is not `hhmmss` or `hhmmsscc`, or zero; 4: an
+    /// unknown SVID; 5: REPGSZ 0 or above TOTSMP. TOTSMP 0 stops the trace.
+    fn trace(&mut self, body: &[Item]) -> Answer {
+        let [trid, dsper, totsmp, repgsz, svids] = body else {
+            return Err(Illegal);
+        };
+        let trid = id(trid)?;
+        let period = parse_dsper(&text(dsper)?);
+        let total = totsmp.to_u64().ok_or(Illegal)?;
+        let group = repgsz.to_u64().ok_or(Illegal)?;
+        let svids = ids(Some(svids))?;
+        if total == 0 {
+            self.state.traces.remove(&trid);
+            self.trace_runs.remove(&trid);
+            return Ok(ack(0));
+        }
+        let code = match period {
+            _ if svids.is_empty() => 1,
+            None => 3,
+            Some(p) if p.is_zero() => 3,
+            _ if svids.iter().any(|v| !self.is_vid(v)) => 4,
+            _ if group == 0 || group > total => 5,
+            _ => 0,
+        };
+        if code != 0 {
+            return Ok(ack(code));
+        }
+        let period = period.expect("checked");
+        let (total, group) = (
+            u32::try_from(total).unwrap_or(u32::MAX),
+            u32::try_from(group).unwrap_or(u32::MAX),
+        );
+        self.state.traces.insert(
+            trid.clone(),
+            Trace {
+                period,
+                total_samples: total,
+                group_size: group,
+                svids,
+                samples_taken: 0,
+            },
+        );
+        self.trace_runs.insert(
+            trid,
+            TraceRun {
+                due: tokio::time::Instant::now() + period,
+                pending: Vec::new(),
+            },
+        );
+        Ok(ack(0))
+    }
+
+    /// When the next trace sample is due, if a trace runs.
+    pub fn next_trace_due(&self) -> Option<tokio::time::Instant> {
+        self.trace_runs.values().map(|r| r.due).min()
+    }
+
+    /// Takes the samples due at `now`; returns the S6F1 bodies of the groups completed.
+    pub fn take_trace_samples(&mut self, now: tokio::time::Instant) -> Vec<Item> {
+        let due: Vec<Id> = self
+            .trace_runs
+            .iter()
+            .filter(|(_, r)| r.due <= now)
+            .map(|(trid, _)| trid.clone())
+            .collect();
+        let mut out = Vec::new();
+        for trid in due {
+            let Some(trace) = self.state.traces.get(&trid).cloned() else {
+                self.trace_runs.remove(&trid);
+                continue;
+            };
+            let values: Vec<Item> = trace
+                .svids
+                .iter()
+                .map(|v| self.value(v).unwrap_or_else(Item::empty_list))
+                .collect();
+            let taken = trace.samples_taken + 1;
+            let run = self.trace_runs.get_mut(&trid).expect("due");
+            run.pending.extend(values);
+            run.due += trace.period;
+            let complete = taken % trace.group_size == 0 || taken == trace.total_samples;
+            if complete {
+                let values = std::mem::take(&mut run.pending);
+                out.push(Item::list([
+                    self.out(&trid),
+                    Item::u4(taken),
+                    Item::ascii(utc_now()),
+                    Item::List(values),
+                ]));
+            }
+            if taken >= trace.total_samples {
+                self.state.traces.remove(&trid);
+                self.trace_runs.remove(&trid);
+            } else if let Some(t) = self.state.traces.get_mut(&trid) {
+                t.samples_taken = taken;
+            }
+        }
+        out
+    }
+
+    /// S2F43. STRACK 1: stream 1, which E30 never spools; 4: a secondary (even)
+    /// function. Nothing is changed on an error; no streams turns spooling off.
+    fn reset_spooling(&mut self, body: &[Item]) -> Answer {
+        let mut parsed = Vec::new();
+        let mut refused = Vec::new();
+        for entry in body {
+            let (strid, fcnids) = pair(entry)?;
+            let strid = strid
+                .to_u64()
+                .and_then(|s| u8::try_from(s).ok())
+                .ok_or(Illegal)?;
+            let fcnids = ids(Some(fcnids))?
+                .iter()
+                .map(|f| match f {
+                    Id::Num(n) => u8::try_from(*n).map_err(|_| Illegal),
+                    Id::Text(_) => Err(Illegal),
+                })
+                .collect::<Result<Vec<u8>, _>>()?;
+            let strack = if strid == 1 {
+                Some(1)
+            } else if fcnids.iter().any(|f| f % 2 == 0) {
+                Some(4)
+            } else {
+                None
+            };
+            if let Some(strack) = strack {
+                refused.push(Item::list([
+                    Item::u1(strid),
+                    Item::binary_byte(strack),
+                    Item::list(fcnids.iter().map(|&f| Item::u1(f))),
+                ]));
+            }
+            parsed.push((strid, fcnids));
+        }
+        if !refused.is_empty() {
+            return Ok(Response::reply(Item::list([
+                Item::binary_byte(1),
+                Item::List(refused),
+            ])));
+        }
+        self.state.spooling = parsed.into_iter().collect();
+        Ok(Response::reply(Item::list([
+            Item::binary_byte(0),
+            Item::empty_list(),
+        ])))
+    }
+
+    /// S2F45. LVACK 1: no such variable; 2: no limit capability; 4 with LIMITACK 3
+    /// (UPPERDB above LIMITMAX), 4 (LOWERDB below LIMITMIN), 5 (UPPERDB below LOWERDB).
+    /// All or nothing.
+    fn define_limits(&mut self, body: &[Item]) -> Answer {
+        let [_dataid, variables] = body else {
+            return Err(Illegal);
+        };
+        let mut errors = Vec::new();
+        let mut changes = Vec::new();
+        for variable in variables.as_list().ok_or(Illegal)? {
+            let (vid, limits) = pair(variable)?;
+            let vid = id(vid)?;
+            let limits = limits.as_list().ok_or(Illegal)?;
+            let objection = |lvack: u8, limit: Option<(u8, u8)>| {
+                Item::list([
+                    self.out(&vid),
+                    Item::binary_byte(lvack),
+                    match limit {
+                        Some((limitid, limitack)) => {
+                            Item::list([Item::binary_byte(limitid), Item::binary_byte(limitack)])
+                        }
+                        None => Item::empty_list(),
+                    },
+                ])
+            };
+            if !self.is_vid(&vid) {
+                errors.push(objection(1, None));
+                continue;
+            }
+            let Some(capability) = self.limit_capabilities.get(&vid) else {
+                errors.push(objection(2, None));
+                continue;
+            };
+            let mut parsed = Vec::new();
+            for limit in limits {
+                let (limitid, deadband) = pair(limit)?;
+                let limitid = limitid
+                    .to_u64()
+                    .and_then(|l| u8::try_from(l).ok())
+                    .ok_or(Illegal)?;
+                let deadband = match deadband.as_list().ok_or(Illegal)? {
+                    [] => None,
+                    [upper, lower] => Some((upper.clone(), lower.clone())),
+                    _ => return Err(Illegal),
+                };
+                if let Some((upper, lower)) = &deadband {
+                    let number = |i: &Item| i.to_f64().ok_or(Illegal);
+                    let (u, l) = (number(upper)?, number(lower)?);
+                    let limitack = if capability.max.to_f64().is_some_and(|max| u > max) {
+                        Some(3)
+                    } else if capability.min.to_f64().is_some_and(|min| l < min) {
+                        Some(4)
+                    } else if u < l {
+                        Some(5)
+                    } else {
+                        None
+                    };
+                    if let Some(limitack) = limitack {
+                        errors.push(objection(4, Some((limitid, limitack))));
+                        continue;
+                    }
+                }
+                parsed.push((limitid, deadband));
+            }
+            changes.push((vid, parsed));
+        }
+        if !errors.is_empty() {
+            return Ok(Response::reply(Item::list([
+                Item::binary_byte(1),
+                Item::List(errors),
+            ])));
+        }
+        for (vid, limits) in changes {
+            if limits.is_empty() {
+                self.state.limits.remove(&vid);
+                continue;
+            }
+            let defined = self.state.limits.entry(vid).or_default();
+            for (limitid, deadband) in limits {
+                match deadband {
+                    Some(deadband) => {
+                        defined.insert(limitid, deadband);
+                    }
+                    None => {
+                        defined.remove(&limitid);
+                    }
+                }
+            }
+        }
+        self.state.limits.retain(|_, l| !l.is_empty());
+        Ok(Response::reply(Item::list([
+            Item::binary_byte(0),
+            Item::empty_list(),
+        ])))
+    }
+
+    /// An S2F48 entry: `<L [2] VID <L [0 or 4] UNITS LIMITMIN LIMITMAX <L …>>>`.
+    fn limit_entry(&self, vid: &Id) -> Item {
+        let attributes = match self.limit_capabilities.get(vid) {
+            None => Item::empty_list(),
+            Some(c) => {
+                let limits = self.state.limits.get(vid).cloned().unwrap_or_default();
+                Item::list([
+                    Item::ascii(c.units.as_str()),
+                    c.min.clone(),
+                    c.max.clone(),
+                    Item::list(limits.into_iter().map(|(limitid, (upper, lower))| {
+                        Item::list([Item::binary_byte(limitid), upper, lower])
+                    })),
+                ])
+            }
+        };
+        Item::list([self.out(vid), attributes])
+    }
+
+    /// Whether `SxFy` from the equipment is one the host asked to spool (S2F43).
+    pub fn spools(&self, stream: u8, function: u8) -> bool {
+        self.state
+            .spooling
+            .get(&stream)
+            .is_some_and(|functions| functions.is_empty() || functions.contains(&function))
     }
 
     /// The IDs a request names, or every variable of the kind for an empty list.
@@ -795,6 +1219,20 @@ impl Model {
     }
 }
 
+/// DSPER, `hhmmss` or `hhmmsscc`, as a duration; `None` when it is neither.
+fn parse_dsper(dsper: &str) -> Option<Duration> {
+    if !matches!(dsper.len(), 6 | 8) || !dsper.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let field = |i: usize| dsper[i..i + 2].parse::<u64>().ok();
+    let (h, m, s) = (field(0)?, field(2)?, field(4)?);
+    if m > 59 || s > 59 {
+        return None;
+    }
+    let cc = if dsper.len() == 8 { field(6)? } else { 0 };
+    Some(Duration::from_secs(h * 3600 + m * 60 + s) + Duration::from_millis(cc * 10))
+}
+
 /// The current UTC time as `YYYYMMDDhhmmsscc`.
 pub(crate) fn utc_now() -> String {
     let since = SystemTime::now()
@@ -836,6 +1274,15 @@ mod tests {
         assert_eq!(civil_from_days(11_016), (2000, 2, 29));
         assert_eq!(civil_from_days(47_541), (2100, 3, 1));
         assert_eq!(utc_now().len(), 16);
+    }
+
+    #[test]
+    fn sample_periods() {
+        assert_eq!(parse_dsper("000130"), Some(Duration::from_secs(90)));
+        assert_eq!(parse_dsper("00000050"), Some(Duration::from_millis(500)));
+        assert_eq!(parse_dsper("006000"), None);
+        assert_eq!(parse_dsper("1"), None);
+        assert_eq!(parse_dsper("00a000"), None);
     }
 
     #[test]

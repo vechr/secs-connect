@@ -19,7 +19,7 @@ use tracing::{debug, info, warn};
 
 use crate::Error;
 use crate::ack::Ack;
-use crate::config::{GemConfig, Unhandled};
+use crate::config::{Establish, GemConfig, Unhandled};
 use crate::id::Id;
 use crate::messages::s1::{EventName, OnlineData, VariableName};
 use crate::messages::s2::{
@@ -256,10 +256,15 @@ impl GemHost {
     fn run(link: Link, events: LinkEvents, config: GemConfig) -> (GemHost, GemEvents) {
         let (tx, rx) = mpsc::unbounded_channel();
         let selected = link.is_ready();
+        let mut registry = ReportRegistry::default();
+        registry.predefine(&config.predefined_reports);
+        for (ceid, report) in &config.predefined_event_reports {
+            registry.predefine_for_event(ceid, std::slice::from_ref(report));
+        }
         let shared = Arc::new(Shared {
             link,
             config,
-            registry: Mutex::new(ReportRegistry::default()),
+            registry: Mutex::new(registry),
             comm: watch::channel(CommState::NotCommunicating).0,
             control: watch::channel(None).0,
             events: Mutex::new(Some(tx)),
@@ -965,14 +970,25 @@ async fn run_initialization(shared: &Weak<Shared>) -> Option<InitReport> {
             break; // the equipment's own S1F13 got there first
         }
         report.establish_attempts += 1;
-        match gem.establish_communications().await {
+        let attempt = match gem.shared.config.establish {
+            Establish::S1f13 => gem.establish_communications().await,
+            Establish::S1f1 => gem.are_you_there().await.map(|online| {
+                gem.shared.set_comm(CommState::Communicating);
+                let accepted = Ack {
+                    kind: crate::ack::AckKind::Commack,
+                    code: 0,
+                };
+                (accepted, online)
+            }),
+        };
+        match attempt {
             Ok((ack, online)) if ack.is_ok() => {
                 report.online = online;
                 break;
             }
             Ok((ack, _)) => debug!(%ack, "S1F13 refused; retrying"),
             Err(e) if connection_gone(&e) => return None,
-            Err(e) => debug!(error = %e, "S1F13 failed; retrying"),
+            Err(e) => debug!(error = %e, "establishing communications failed; retrying"),
         }
         let retry = gem.shared.config.establish_retry;
         drop(gem);

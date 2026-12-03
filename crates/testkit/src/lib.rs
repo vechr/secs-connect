@@ -60,14 +60,23 @@
 //! | S2F33 | define and delete reports: DRACK 3 (RPTID defined), 4 (unknown VID), all or nothing; an empty list deletes every report and link |
 //! | S2F35 | link and unlink: LRACK 3 (already linked), 4 (unknown CEID), 5 (unknown RPTID) |
 //! | S2F37 | enable/disable events (empty list: all); ERACK 1 for an unknown CEID |
-//! | S2F41 | HCACK from [`remote_command`](EquipmentBuilder::remote_command), 1 for others, 2 unless on-line/remote |
+//! | S2F21, S2F41, S2F49 | CMDA/HCACK from [`remote_command`](EquipmentBuilder::remote_command), 1 for others, 2 unless on-line/remote |
+//! | S2F23 | starts or stops a trace (S6F1 per group of samples); TIAACK 1, 3, 4, 5 |
+//! | S2F25, S2F39 | the same bytes back / GRANT 0 |
+//! | S2F43 | spooled streams (STRACK 1 for stream 1, 4 for a secondary function): their messages are spooled while the host is away |
+//! | S2F45, S2F47 | limits of variables declared with [`variable_limits`](EquipmentBuilder::variable_limits) (LVACK 1, 2, 4 with LIMITACK 3, 4, 5) / their attributes |
 //! | S5F3, S5F5, S5F7 | enable/disable alarms (zero-length ALID: all) / alarm list / enabled alarms |
 //! | S6F15, S6F19 | the event's report / a report's values |
+//! | S6F17, S6F21 | the same, annotated (VID with each value) |
+//! | S6F23 | transmit (RSDC 0) or purge (1) the spool; RSDA 2 when empty |
 //! | S7F1, F3, F5, F17, F19 | grant, store, send, delete (ACKC7 4 when a PPID does not exist), list process programs |
 //! | S10F3, S10F5 | ACKC10 0; the text is kept in [`State::terminal`] |
 //! | another function of streams 1, 2, 5, 6, 7, 10 | S9F5 |
 //! | another stream | S9F3 |
 //! | a body the message does not allow | S9F7 |
+//!
+//! Every message with its request and reply structure: `docs/testkit-messages.md` in the
+//! repository.
 //!
 //! Off-line, everything but S1F13 and S1F17 is aborted (`SxF0`), and the equipment sends
 //! nothing of its own. With [`strict_communication`](EquipmentBuilder::strict_communication),
@@ -76,6 +85,8 @@
 //! ([`id_format`](EquipmentBuilder::id_format)).
 //!
 //! The equipment's own messages: [`trigger`](Equipment::trigger) (S6F11),
+//! [`trigger_annotated`](Equipment::trigger_annotated) (S6F13), S6F1 for a running trace,
+//! [`request_time`](Equipment::request_time) (S2F17),
 //! [`set_alarm`](Equipment::set_alarm) / [`clear_alarm`](Equipment::clear_alarm) (S5F1,
 //! then the alarm's event), [`send_terminal`](Equipment::send_terminal) (S10F1),
 //! [`send`](Equipment::send) (anything).
@@ -141,3 +152,8 @@ struct WorkspaceReadme;
 #[cfg(doctest)]
 #[doc = include_str!("../../../docs/getting-started.md")]
 struct GettingStarted;
+
+/// The list of the equipment's messages, whose example is tested here.
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/testkit-messages.md")]
+struct Messages;

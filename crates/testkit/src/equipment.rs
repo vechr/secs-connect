@@ -13,7 +13,9 @@ use tokio::sync::mpsc;
 use crate::error::Error;
 use crate::id::{Id, is_id_format};
 use crate::link::{self, Kill, LinkConfig, Shared};
-use crate::model::{AlarmDef, ControlState, EventDef, Kind, Model, State, Variable};
+use crate::model::{
+    AlarmDef, ControlState, EventDef, Kind, LimitCapability, Model, State, Variable,
+};
 use crate::response::{Handler, Response};
 
 /// What became of a message the equipment was asked to send.
@@ -27,6 +29,9 @@ pub enum Delivery {
     Offline,
     /// Not sent: strict communication is on and no S1F13/S1F14 exchange has succeeded.
     NotCommunicating,
+    /// Not sent but spooled: the host asked to spool the message (S2F43) and cannot be
+    /// reached now (not connected, or not communicating). S6F23 sends it later.
+    Spooled,
 }
 
 /// Builds an [`Equipment`]: its identity, variables, events, alarms, scripts and faults.
@@ -212,7 +217,28 @@ impl EquipmentBuilder {
         self
     }
 
-    /// A remote command (S2F41 RCMD) and the HCACK it gets. Others get HCACK 1.
+    /// Gives variable `vid` the capability of limits (S2F45, S2F47): its units and the range
+    /// a deadband must stay within.
+    pub fn variable_limits(
+        mut self,
+        vid: impl Into<Id>,
+        units: &str,
+        min: Item,
+        max: Item,
+    ) -> Self {
+        self.model.limit_capabilities.insert(
+            vid.into(),
+            LimitCapability {
+                units: units.into(),
+                min,
+                max,
+            },
+        );
+        self
+    }
+
+    /// A remote command (S2F41, S2F49 or S2F21 RCMD) and the HCACK (CMDA) it gets. Others
+    /// get 1.
     pub fn remote_command(mut self, rcmd: &str, hcack: u8) -> Self {
         self.model.commands.insert(rcmd.into(), hcack);
         self
@@ -323,6 +349,7 @@ impl EquipmentBuilder {
         self.validate()?;
         let (sender, receiver) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared::new(self.config, self.model, self.handlers, sender));
+        tokio::spawn(run_traces(Arc::downgrade(&shared)));
         let equipment = Equipment {
             inner: Arc::new(Inner {
                 shared: shared.clone(),
@@ -533,12 +560,15 @@ impl Equipment {
             .push_back(response);
     }
 
-    /// Whether this equipment may send its own GEM messages now.
-    fn gate(&self) -> Option<Delivery> {
+    /// Whether this equipment may send (or spool) its own `SxFy` now.
+    fn gate(&self, stream: u8, function: u8) -> Option<Delivery> {
         let model = self.shared().model();
         if !model.state.control_state.is_online() {
             Some(Delivery::Offline)
-        } else if model.strict_communication && !model.state.communicating {
+        } else if model.strict_communication
+            && !model.state.communicating
+            && !model.spools(stream, function)
+        {
             Some(Delivery::NotCommunicating)
         } else {
             None
@@ -547,6 +577,9 @@ impl Equipment {
 
     async fn acknowledged(&self, stream: u8, function: u8, body: Item) -> Result<Delivery, Error> {
         let message = Message::new(stream, function, true, Some(body)).expect("stream below 128");
+        if spool(self.shared(), &message) {
+            return Ok(Delivery::Spooled);
+        }
         let reply = self.send(message).await?.ok_or(Error::ConnectionLost)?;
         let code = reply
             .body()
@@ -571,13 +604,50 @@ impl Equipment {
         if !self.shared().model().events.iter().any(|e| e.id == ceid) {
             return Err(Error::UnknownId(format!("event {ceid}")));
         }
-        if let Some(not_sent) = self.gate() {
+        if let Some(not_sent) = self.gate(6, 11) {
             return Ok(not_sent);
         }
         let body = self.shared().model().event_report(&ceid);
         match body {
             Some(body) => self.acknowledged(6, 11, body).await,
             None => Ok(Delivery::NotEnabled),
+        }
+    }
+
+    /// As [`trigger`](Equipment::trigger), with an annotated event report (S6F13): every
+    /// value with its VID. Waits for S6F14.
+    ///
+    /// # Errors
+    ///
+    /// As [`trigger`](Equipment::trigger).
+    pub async fn trigger_annotated(&self, ceid: impl Into<Id>) -> Result<Delivery, Error> {
+        let ceid = ceid.into();
+        if !self.shared().model().events.iter().any(|e| e.id == ceid) {
+            return Err(Error::UnknownId(format!("event {ceid}")));
+        }
+        if let Some(not_sent) = self.gate(6, 13) {
+            return Ok(not_sent);
+        }
+        let body = self.shared().model().annotated_event_report(&ceid);
+        match body {
+            Some(body) => self.acknowledged(6, 13, body).await,
+            None => Ok(Delivery::NotEnabled),
+        }
+    }
+
+    /// Asks the host for its time (S2F17), as equipment that synchronizes its clock does;
+    /// returns the TIME of S2F18.
+    ///
+    /// # Errors
+    ///
+    /// The transport errors of [`send`](Equipment::send), and [`Error::UnexpectedReply`]
+    /// when the reply is not S2F18 with a text.
+    pub async fn request_time(&self) -> Result<String, Error> {
+        let request = Message::new(2, 17, true, None).expect("stream below 128");
+        let reply = self.send(request).await?.ok_or(Error::ConnectionLost)?;
+        match (reply.function(), reply.body().and_then(Item::as_str)) {
+            (18, Some(time)) => Ok(time.to_string()),
+            _ => Err(Error::UnexpectedReply(reply)),
         }
     }
 
@@ -604,7 +674,7 @@ impl Equipment {
         let Some((body, event)) = change else {
             return Err(Error::UnknownId(format!("alarm {alid}")));
         };
-        if let Some(not_sent) = self.gate() {
+        if let Some(not_sent) = self.gate(5, 1) {
             return Ok(not_sent);
         }
         let delivery = match body {
@@ -623,7 +693,7 @@ impl Equipment {
     ///
     /// The transport errors of [`send`](Equipment::send).
     pub async fn send_terminal(&self, tid: u8, text: &str) -> Result<Delivery, Error> {
-        if let Some(not_sent) = self.gate() {
+        if let Some(not_sent) = self.gate(10, 1) {
             return Ok(not_sent);
         }
         let body = Item::list([Item::binary_byte(tid), Item::ascii(text)]);
@@ -666,5 +736,76 @@ impl Equipment {
         self.shared().shutdown.send_replace(true);
         let mut selected = self.shared().selected.subscribe();
         let _ = tokio::time::timeout(self.inner.prompt, selected.wait_for(|s| !*s)).await;
+    }
+}
+
+/// Runs the traces the host started (S2F23): takes each sample when it is due and sends
+/// S6F1 for every complete group, while a host is selected and the equipment may send.
+/// Ends with the equipment.
+async fn run_traces(shared: std::sync::Weak<Shared>) {
+    loop {
+        let (due, mut shutdown) = {
+            let Some(shared) = shared.upgrade() else {
+                return;
+            };
+            let due = shared.model().next_trace_due();
+            (due, shared.shutdown.subscribe())
+        };
+        let changed = async {
+            match shared.upgrade() {
+                Some(shared) => shared.traces_changed.notified().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            _ = shutdown.wait_for(|stop| *stop) => return,
+            () = changed => continue,
+            () = async {
+                match due {
+                    Some(due) => tokio::time::sleep_until(due).await,
+                    None => std::future::pending().await,
+                }
+            } => {}
+        }
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        let (groups, may_send) = {
+            let mut model = shared.model();
+            let groups = model.take_trace_samples(tokio::time::Instant::now());
+            let may_send = model.state.control_state.is_online()
+                && (!model.strict_communication || model.state.communicating);
+            (groups, may_send)
+        };
+        if !may_send {
+            continue;
+        }
+        for body in groups {
+            let s6f1 = Message::new(6, 1, true, Some(body)).expect("stream below 128");
+            if spool(&shared, &s6f1) || !*shared.selected.borrow() {
+                continue;
+            }
+            let shared = shared.clone();
+            tokio::spawn(async move {
+                if let Err(e) = shared.transact(s6f1).await {
+                    tracing::debug!(error = %e, "trace data not delivered");
+                }
+            });
+        }
+    }
+}
+
+/// Spools `message` when the host asked for its stream and function (S2F43) and cannot be
+/// reached now: not connected, or not communicating. Returns whether it did.
+fn spool(shared: &Shared, message: &Message) -> bool {
+    let selected = *shared.selected.borrow();
+    let mut model = shared.model();
+    let unreachable = !selected || !model.state.communicating;
+    if unreachable && model.spools(message.stream(), message.function()) {
+        tracing::debug!(message = %message.name(), "spooled");
+        model.state.spool.push(message.clone());
+        true
+    } else {
+        false
     }
 }

@@ -1,8 +1,9 @@
 //! Report definitions, event links, and decoding event reports into named values.
 //!
 //! An S6F11 carries values only: which VID each value is, the host knows from the report
-//! definitions it sent (S2F33). [`ReportRegistry`] remembers them, and turns an
-//! [`EventReport`] into a [`CollectionEvent`] whose values can be looked up by VID.
+//! definitions it sent (S2F33), or from the equipment's documentation for reports the
+//! equipment has built in. [`ReportRegistry`] remembers both, and turns an [`EventReport`]
+//! into a [`CollectionEvent`] whose values can be looked up by VID.
 
 use std::collections::HashMap;
 
@@ -116,10 +117,29 @@ impl CollectionEvent {
     }
 }
 
-/// The report definitions the host has made, keyed by RPTID.
+/// The report definitions known to the host: those it made (S2F33), and those built into
+/// the equipment.
+///
+/// Built-in reports come in two kinds. Some equipment has fixed reports with RPTIDs unique
+/// across the tool ([`predefine`](ReportRegistry::predefine)); some numbers its fixed reports
+/// per event, so the same RPTID means different VIDs for different CEIDs
+/// ([`predefine_for_event`](ReportRegistry::predefine_for_event)). A report is looked up for
+/// its event first, then among the host's definitions, then among the fixed ones.
+///
+/// ```
+/// use gem::{Id, ReportDefinition, ReportRegistry};
+///
+/// let mut registry = ReportRegistry::default();
+/// registry.predefine(&[ReportDefinition::new(1u32, [10u32, 11])]);
+/// registry.predefine_for_event(&Id::from(500u32), &[ReportDefinition::new(1u32, [20u32])]);
+/// assert_eq!(registry.get(&1u32.into()), Some(&[Id::from(10u32), Id::from(11u32)][..]));
+/// assert_eq!(registry.get_for_event(&500u32.into(), &1u32.into()), Some(&[Id::from(20u32)][..]));
+/// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReportRegistry {
     reports: HashMap<Id, Vec<Id>>,
+    predefined: HashMap<Id, Vec<Id>>,
+    per_event: HashMap<(Id, Id), Vec<Id>>,
 }
 
 impl ReportRegistry {
@@ -135,24 +155,54 @@ impl ReportRegistry {
         }
     }
 
-    /// Forgets every definition, as S2F33 with an empty list does.
+    /// Forgets every definition the host made, as S2F33 with an empty list does. The
+    /// equipment's built-in reports stay.
     pub fn clear(&mut self) {
         self.reports.clear();
     }
 
-    /// The VIDs of a report, if defined.
+    /// Records reports built into the equipment, with RPTIDs unique across the tool.
+    pub fn predefine(&mut self, definitions: &[ReportDefinition]) {
+        for d in definitions {
+            self.predefined.insert(d.rptid.clone(), d.vids.clone());
+        }
+    }
+
+    /// Records reports built into the equipment for event `ceid`, whose RPTIDs need only be
+    /// unique within the event.
+    pub fn predefine_for_event(&mut self, ceid: &Id, definitions: &[ReportDefinition]) {
+        for d in definitions {
+            self.per_event
+                .insert((ceid.clone(), d.rptid.clone()), d.vids.clone());
+        }
+    }
+
+    /// The VIDs of a report the host defined, or else of a built-in one with a unique RPTID.
     pub fn get(&self, rptid: &Id) -> Option<&[Id]> {
-        self.reports.get(rptid).map(Vec::as_slice)
+        self.reports
+            .get(rptid)
+            .or_else(|| self.predefined.get(rptid))
+            .map(Vec::as_slice)
+    }
+
+    /// The VIDs of report `rptid` as sent with event `ceid`: a built-in report of the event
+    /// first, then as [`get`](ReportRegistry::get).
+    pub fn get_for_event(&self, ceid: &Id, rptid: &Id) -> Option<&[Id]> {
+        self.per_event
+            .get(&(ceid.clone(), rptid.clone()))
+            .map(Vec::as_slice)
+            .or_else(|| self.get(rptid))
     }
 
     /// Names the values of an event report.
     pub fn decode(&self, report: EventReport) -> CollectionEvent {
+        let ceid = report.ceid;
         let reports = report
             .reports
             .into_iter()
             .map(|(rptid, values)| {
-                let vids = match self.reports.get(&rptid) {
-                    Some(vids) if vids.len() == values.len() => Some(vids.clone()),
+                let vids = match self.get_for_event(&ceid, &rptid) {
+                    Some(vids) if vids.len() == values.len() => Some(vids.to_vec()),
                     Some(vids) => {
                         warn!(
                             %rptid,
@@ -173,7 +223,7 @@ impl ReportRegistry {
             .collect();
         CollectionEvent {
             dataid: report.dataid,
-            ceid: report.ceid,
+            ceid,
             reports,
         }
     }
@@ -230,6 +280,41 @@ mod tests {
         registry.define(&[ReportDefinition::new(2u8, [1u8])]);
         registry.clear();
         assert_eq!(registry, ReportRegistry::default());
+    }
+
+    #[test]
+    fn built_in_reports() {
+        let mut registry = ReportRegistry::default();
+        registry.predefine(&[ReportDefinition::new(1u8, [10u8, 11u8])]);
+        // RPTID 1 means another report for event 500 (EQS: "unique CEID" reports).
+        registry.predefine_for_event(&500u32.into(), &[ReportDefinition::new(1u8, [20u8])]);
+
+        let at = |registry: &ReportRegistry, ceid: u32, values: Vec<Item>| {
+            registry.decode(EventReport {
+                dataid: 0u8.into(),
+                ceid: ceid.into(),
+                reports: vec![(1u8.into(), values)],
+            })
+        };
+        let event = at(&registry, 1000, vec![Item::u1(1), Item::u1(2)]);
+        assert_eq!(event.value(&11u8.into()), Some(&Item::u1(2)));
+        let event = at(&registry, 500, vec![Item::u1(7)]);
+        assert_eq!(event.value(&20u8.into()), Some(&Item::u1(7)));
+        assert_eq!(event.value(&10u8.into()), None);
+
+        // The host's own definition wins over a built-in one with the same RPTID, and
+        // clearing the host's definitions leaves the built-in ones.
+        registry.define(&[ReportDefinition::new(1u8, [30u8, 31u8])]);
+        assert_eq!(
+            at(&registry, 1000, vec![Item::u1(1), Item::u1(2)]).value(&31u8.into()),
+            Some(&Item::u1(2))
+        );
+        registry.clear();
+        assert_eq!(registry.get(&1u8.into()).map(<[Id]>::len), Some(2));
+        assert_eq!(
+            at(&registry, 500, vec![Item::u1(7)]).value(&20u8.into()),
+            Some(&Item::u1(7))
+        );
     }
 
     #[test]

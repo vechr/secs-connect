@@ -13,7 +13,9 @@ equipment does differently. The API is in [`crates/gem/README.md`](../crates/gem
 ```
 
 The host sends S1F13 right after HSMS is selected (over SECS-I: as soon as the line opens)
-and repeats it every `establish_retry`
+and repeats it every `establish_retry` (with `GemConfig::establish = Establish::S1f1`, for
+equipment that does not implement S1F13, it sends S1F1 instead and is communicating at the
+first S1F2)
 until it gets COMMACK 0 (E30's EstablishCommunicationsTimeout). When the equipment sends its
 own S1F13, the host answers COMMACK 0 and is communicating at once. GEM equipment answers
 little else before this: an S1F1 before S1F13 often goes unanswered.

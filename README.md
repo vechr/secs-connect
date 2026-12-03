@@ -149,6 +149,7 @@ secs-connect/
 │   ├── secs-ii-encoding.md SECS-II, byte by byte
 │   ├── hsms.md             HSMS-SS: frames, codes, timers, state tables
 │   ├── secs1.md            SECS-I: blocks, handshakes, contention, timers
+│   ├── testkit-messages.md every message the simulated equipment handles, request and reply
 │   └── gem.md              GEM host: state models, messages, stream 9, interop notes
 └── references/             local third-party material, git-ignored
 ```

@@ -54,7 +54,7 @@ mod time;
 mod transport;
 
 pub use ack::{Ack, AckKind};
-pub use config::{Clock, GemConfig, InitSteps, Unhandled};
+pub use config::{Clock, Establish, GemConfig, InitSteps, Unhandled};
 pub use error::Error;
 pub use host::{GemEvent, GemEvents, GemHost, InitReport, InitStep};
 pub use id::{Id, IdFormat, IdFormats};

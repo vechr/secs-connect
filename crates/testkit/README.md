@@ -168,9 +168,16 @@ equipment.once(6, 15, Response::Disconnect);                    // the tool cras
 | S2F33 | define reports; DRACK 3 for an RPTID already defined, 4 for an unknown VID; all or nothing; an empty report deletes it and its links; an empty list deletes everything |
 | S2F35 | link events; LRACK 3 already linked, 4 unknown CEID, 5 unknown RPTID; an empty RPTID list unlinks |
 | S2F37 | enable or disable events (empty list: all); ERACK 1 for an unknown CEID |
-| S2F41 | HCACK from `remote_command`, 1 for an unknown command, 2 unless on-line/remote; recorded in `state().commands` |
+| S2F21, S2F41, S2F49 | CMDA / HCACK from `remote_command`, 1 for an unknown command, 2 unless on-line/remote; recorded with their parameters in `state().commands` |
+| S2F23 | start a trace: S6F1 every REPGSZ samples, taken every DSPER, until TOTSMP (see below); TOTSMP 0 stops it. TIAACK 1 no SVIDs, 3 bad or zero DSPER, 4 unknown SVID, 5 REPGSZ 0 or above TOTSMP; in `state().traces` |
+| S2F25 | S2F26 with the same bytes |
+| S2F39 | GRANT 0 |
+| S2F43 | set the streams to spool, in `state().spooling`; STRACK 1 for stream 1, 4 for a secondary function (RSPACK 1, nothing changed); an empty list turns spooling off |
+| S2F45, S2F47 | define limits of a variable declared with `variable_limits`, in `state().limits` (LVACK 1 unknown VID, 2 no limit capability, 4 with LIMITACK 3 above LIMITMAX, 4 below LIMITMIN, 5 upper below lower; all or nothing; no deadband deletes a limit, no limits all of the variable's); its units, range and limits |
 | S5F3, S5F5, S5F7 | enable/disable alarms (zero-length ALID: all; ACKC5 1 unknown); list alarms (with the set bit); enabled alarms |
 | S6F15, S6F19 | an event's report with current values; a report's values |
+| S6F17, S6F21 | the same, annotated: every value with its VID |
+| S6F23 | RSDC 0: RSDA 0, then the spooled messages in order; RSDC 1: RSDA 0, spool purged; RSDA 2 when nothing is spooled |
 | S7F1, S7F3, S7F5, S7F17, S7F19 | grant; store; send (empty list if unknown); delete (ACKC7 4 if a PPID is unknown; empty list: all); list |
 | S10F3, S10F5 | ACKC10 0; the text is kept in `state().terminal` |
 | any other function of streams 1, 2, 5, 6, 7, 10 | S9F5 |
@@ -182,13 +189,23 @@ own. IDs from the host are compared by value whatever their width (`U2 7` is `U4
 the `gem` host does, so both sides can be tested with mismatched formats. Lists of IDs are
 read either as a list of items (`<L <U4 1> <U4 2>>`) or as one vector (`<U4 1 2>`).
 
+Every message, with its request and reply structure and the codes, is listed in
+[`docs/testkit-messages.md`](../../docs/testkit-messages.md).
+
 ## The equipment's own messages
 
 | Method | Sends | Returns |
 | ------ | ----- | ------- |
 | `trigger(ceid)` | S6F11 with the reports linked to the event, holding current values; DATAID counts up | `Delivery::Acknowledged(ACKC6)`, or `NotEnabled` / `Offline` / `NotCommunicating` without sending |
 | `set_alarm(alid)`, `clear_alarm(alid)` | S5F1 (ALCD with bit 8 on set), then the alarm's set/clear event | the S5F1's delivery; the alarm state changes even when not sent |
+| `trigger_annotated(ceid)` | S6F13: as `trigger`, every value with its VID | as `trigger` |
+| (a running trace) | S6F1 `<L [4] TRID SMPLN STIME <L SV…>>` for each complete group, SMPLN the group's last sample, the values of every sample of the group in turn | — |
 | `send_terminal(tid, text)` | S10F1 | `Acknowledged(ACKC10)` |
+| `request_time()` | S2F17 | the host's TIME from S2F18 |
+
+Messages of a stream the host asked to spool (S2F43) are kept in `state().spool` instead,
+while the host is not connected or not communicating (`Delivery::Spooled`), and sent in
+order on S6F23 RSDC 0 (RSDC 1 throws them away).
 | `send(message)` | anything; waits up to T3 with the W-bit | the reply |
 | `set_value(vid, item)` | — | changes what S1F3, S2F13 and reports return |
 

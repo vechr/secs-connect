@@ -367,3 +367,91 @@ async fn an_unhandled_equipment_primary_is_aborted_by_the_host() {
     assert!(matches!(result, Err(testkit::Error::Aborted)), "{result:?}");
     event(&mut events, |e| matches!(e, GemEvent::Unhandled(_))).await;
 }
+
+#[tokio::test]
+async fn traces_annotated_reports_limits_and_the_host_clock() {
+    let eq = start(tool().variable_limits(1001u32, "C", Item::f4(0.0), Item::f4(300.0))).await;
+    let clock: gem::Clock = std::sync::Arc::new(|| "2026120311000000".to_string());
+    let (host, mut events) = host(
+        &eq,
+        GemConfig {
+            clock,
+            multi_block_inquire: true,
+            ..config()
+        },
+    )
+    .await;
+    initialized(&mut events).await;
+
+    // A trace of 4 samples, 2 per S6F1, arrives as two Trace events.
+    let trace = gem::messages::s2::TraceRequest {
+        trid: 9u32.into(),
+        period: Duration::from_millis(50),
+        total_samples: 4,
+        group_size: 2,
+        svids: vec![1001u32.into(), 1002u32.into()],
+    };
+    assert!(host.start_trace(&trace).await.unwrap().is_ok());
+    for sample in [2, 4] {
+        let GemEvent::Trace(data) = event(&mut events, |e| matches!(e, GemEvent::Trace(_))).await
+        else {
+            unreachable!()
+        };
+        assert_eq!((data.trid, data.sample), (Id::from(9u8), sample));
+        assert_eq!(data.values.len(), 4);
+    }
+
+    // An annotated event report is named by its own VIDs.
+    assert_eq!(
+        eq.trigger_annotated(5001u32).await.unwrap(),
+        Delivery::Acknowledged(0)
+    );
+    let GemEvent::Collection(e) =
+        event(&mut events, |e| matches!(e, GemEvent::Collection(_))).await
+    else {
+        unreachable!()
+    };
+    assert_eq!(e.value(&3001u32.into()), Some(&Item::ascii("LOT-1")));
+    let annotated = host
+        .request_annotated_event_report(&5001u32.into())
+        .await
+        .unwrap();
+    assert_eq!(annotated.value(&1001u32.into()), Some(&Item::f4(72.5)));
+    let pairs = host.request_annotated_report(&100u32.into()).await.unwrap();
+    assert_eq!(pairs.len(), 2);
+
+    // The equipment takes the host's time.
+    assert_eq!(eq.request_time().await.unwrap(), "2026120311000000");
+
+    // Variable limits, and a remote command with parameters by S2F49.
+    let limits = vec![gem::messages::s2::VariableLimits {
+        vid: 1001u32.into(),
+        limits: vec![gem::messages::s2::LimitDefinition {
+            limitid: 1,
+            deadband: Some((Item::f4(260.0), Item::f4(250.0))),
+        }],
+    }];
+    assert!(
+        host.define_variable_limits(&limits)
+            .await
+            .unwrap()
+            .vlaack
+            .is_ok()
+    );
+    let attributes = host.variable_limits(&[]).await.unwrap();
+    assert_eq!(attributes[0].1.as_ref().unwrap().limits.len(), 1);
+    let reply = host
+        .enhanced_host_command("", "START", &[(Item::ascii("LOT"), Item::ascii("L7"))])
+        .await
+        .unwrap();
+    assert!(reply.hcack.is_ok());
+    assert_eq!(host.loopback(&[7, 8]).await.unwrap(), [7, 8]);
+    assert!(
+        host.reset_spooling(&[(6, vec![])])
+            .await
+            .unwrap()
+            .rspack
+            .is_ok()
+    );
+    host.close().await;
+}
