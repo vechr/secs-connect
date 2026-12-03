@@ -75,7 +75,7 @@
 //! | another stream | S9F3 |
 //! | a body the message does not allow | S9F7 |
 //!
-//! Every message with its request and reply structure: `docs/testkit-messages.md` in the
+//! Every message with its request and reply structure: `docs/reference/testkit-messages.md` in the
 //! repository.
 //!
 //! Off-line, everything but S1F13 and S1F17 is aborted (`SxF0`), and the equipment sends
@@ -148,12 +148,43 @@ struct CrateReadme;
 #[doc = include_str!("../../../README.md")]
 struct WorkspaceReadme;
 
-/// The step-by-step guide, tested here for the same reason.
+/// The pages of `docs/`, tested here for the same reason: every Rust example in them is
+/// compiled, and run unless marked `no_run`.
 #[cfg(doctest)]
-#[doc = include_str!("../../../docs/getting-started.md")]
-struct GettingStarted;
+mod docs {
+    macro_rules! pages {
+        ($($name:ident = $path:literal;)*) => {
+            $(
+                #[doc = include_str!(concat!("../../../docs/", $path))]
+                struct $name;
+            )*
+        };
+    }
 
-/// The list of the equipment's messages, whose example is tested here.
-#[cfg(doctest)]
-#[doc = include_str!("../../../docs/testkit-messages.md")]
-struct Messages;
+    pages! {
+        Index = "README.md";
+        FirstRun = "tutorial/01-first-run.md";
+        Messages = "tutorial/02-messages.md";
+        TalkingHsms = "tutorial/03-talking-hsms.md";
+        GemHost = "tutorial/04-gem-host.md";
+        Requests = "tutorial/05-requests-and-commands.md";
+        Testing = "tutorial/06-testing-your-host.md";
+        Secs1Tools = "tutorial/07-secs1-tools.md";
+        ConnectRealTool = "how-to/connect-a-real-tool.md";
+        CollectData = "how-to/collect-data.md";
+        Production = "how-to/production.md";
+        Troubleshooting = "how-to/troubleshooting.md";
+        Architecture = "concepts/architecture.md";
+        GemBehaviour = "concepts/gem-behaviour.md";
+        GemMessages = "reference/gem-messages.md";
+        SecsIiEncoding = "reference/secs-ii-encoding.md";
+        HsmsReference = "reference/hsms.md";
+        Secs1Reference = "reference/secs1.md";
+        InternalsSecs2 = "internals/secs2.md";
+        InternalsHsms = "internals/hsms.md";
+        InternalsSecs1 = "internals/secs1.md";
+        InternalsGem = "internals/gem.md";
+        InternalsTestkit = "internals/testkit.md";
+        TestkitMessages = "reference/testkit-messages.md";
+    }
+}

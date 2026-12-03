@@ -20,8 +20,9 @@ testing hosts; it is not a GEM equipment implementation to certify. `gem` runs o
 transport: `GemHost::start` takes an `hsms::Config` or a `secs1::Config`. `testkit`'s
 simulator speaks HSMS only.
 
-**New here? Start with [`docs/getting-started.md`](docs/getting-started.md)**: step by step
-from a simulated tool to your own host and its tests.
+**New here? Start with the [documentation](docs/README.md)**: a step-by-step tutorial from a
+simulated tool to your own tested host, how-to guides for real tools and production,
+concepts, byte-level references, and the implementation of each crate.
 
 ## Quick look
 
@@ -137,20 +138,23 @@ secs-connect/
 │   │   ├── tests/          block_transfer, messages, end_to_end, interop
 │   │   └── examples/secs1_probe  open a line to a tool and print what it says
 │   ├── gem/                GEM host (E30)
-│   │   ├── src/            host (init, dispatch, requests), messages/s1…s10, reports, id, ack
-│   │   ├── tests/          initialization, equipment_messages, requests, properties, interop
+│   │   ├── src/            host (init, dispatch, requests), transport (HSMS or SECS-I),
+│   │   │                   messages/s1…s10, reports, id, ack
+│   │   ├── tests/          initialization, equipment_messages, requests, more_messages,
+│   │   │                   secs1, properties, interop
 │   │   └── examples/gem_host  initialize a tool and print its events and alarms
 │   └── testkit/            simulated GEM equipment for testing hosts
 │       ├── src/            equipment (builder, handle), model (GEM), link (HSMS), response
-│       ├── tests/          model, faults, link, gem_host, robustness, interop
+│       ├── tests/          model, model_more, faults, link, gem_host, robustness,
+│       │                   conformance, interop
 │       └── examples/equipment  a simulated reflow oven to point a host at
-├── docs/
-│   ├── getting-started.md  step-by-step guide: first run, your own host, testing
-│   ├── secs-ii-encoding.md SECS-II, byte by byte
-│   ├── hsms.md             HSMS-SS: frames, codes, timers, state tables
-│   ├── secs1.md            SECS-I: blocks, handshakes, contention, timers
-│   ├── testkit-messages.md every message the simulated equipment handles, request and reply
-│   └── gem.md              GEM host: state models, messages, stream 9, interop notes
+├── docs/                   documentation: start at docs/README.md
+│   ├── tutorial/           step by step, every example runs: first run, secs2, hsms,
+│   │                       a GEM host, requests, testing, SECS-I tools
+│   ├── how-to/             connect a real tool, collect data, production, troubleshooting
+│   ├── concepts/           architecture, GEM behaviour
+│   ├── reference/          SECS-II, HSMS, SECS-I byte by byte; GEM and testkit messages
+│   └── internals/          how each crate is implemented
 └── references/             local third-party material, git-ignored
 ```
 

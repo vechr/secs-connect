@@ -57,6 +57,22 @@ fn messages(text: &str) -> Vec<(usize, String)> {
     out
 }
 
+/// Whether a definition is one of the equipment server's configuration sections
+/// (`DATAVARIABLES:`, `SCRIPTS:`, `VFEI_TO_NONGEM_MESSAGES:` …): a label alone on its first
+/// line, with no `SxFy`. Those hold lists of variables or sequences, not a message.
+fn is_section(definition: &str) -> bool {
+    let first = definition
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    first.len() > 1
+        && first.ends_with(':')
+        && first[..first.len() - 1]
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
 /// Whether a refusal is the parser declining a template, as opposed to a dialect bug.
 ///
 /// A count mismatch only counts as a template in its two template shapes: a count with no
@@ -70,16 +86,52 @@ fn is_template_refusal(message: &str) -> bool {
 }
 
 #[test]
+fn configuration_sections_are_recognized() {
+    assert!(is_section(
+        "DATAVARIABLES:
+<L
+>.
+"
+    ));
+    assert!(is_section(
+        "
+VFEI_TO_NONGEM_MESSAGES:
+<L
+>
+.
+"
+    ));
+    assert!(!is_section(
+        "R: S1F1 W *  Are You There Request
+.
+"
+    ));
+    assert!(!is_section(
+        "S1F1 W
+.
+"
+    ));
+    assert!(!is_section(
+        ":
+"
+    ));
+}
+
+#[test]
 fn every_concrete_message_round_trips_and_only_templates_are_refused() {
     let Some(files) = definition_files() else {
         eprintln!("references/ not found: definition file test skipped");
         return;
     };
-    let (mut total_parsed, mut total_templates) = (0, 0);
+    let (mut total_parsed, mut total_templates, mut total_sections) = (0, 0, 0);
     for (name, text) in &files {
-        let (mut parsed, mut templates) = (0, 0);
+        let (mut parsed, mut templates, mut sections) = (0, 0, 0);
         let mut problems = Vec::new();
         for (line, definition) in messages(text) {
+            if is_section(&definition) {
+                sections += 1;
+                continue;
+            }
             match Message::from_sml(&definition) {
                 Ok(message) => {
                     parsed += 1;
@@ -108,7 +160,7 @@ fn every_concrete_message_round_trips_and_only_templates_are_refused() {
             }
         }
         eprintln!(
-            "{name}: {parsed} concrete messages round-tripped, {templates} templates refused"
+            "{name}: {parsed} concrete, {templates} templates refused, {sections} configuration sections skipped"
         );
         assert!(
             problems.is_empty(),
@@ -118,6 +170,9 @@ fn every_concrete_message_round_trips_and_only_templates_are_refused() {
         assert!(parsed > 0, "{name}: no concrete message parsed");
         total_parsed += parsed;
         total_templates += templates;
+        total_sections += sections;
     }
-    eprintln!("total: {total_parsed} concrete, {total_templates} templates");
+    eprintln!(
+        "total: {total_parsed} concrete, {total_templates} templates, {total_sections} sections"
+    );
 }

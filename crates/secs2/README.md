@@ -14,7 +14,7 @@ text form. No dependencies, no I/O, no `unsafe`.
 - [How it is tested](#how-it-is-tested)
 
 The API reference is `cargo doc -p secs2 --open`; the wire format, byte by byte, is
-[`docs/secs-ii-encoding.md`](../../docs/secs-ii-encoding.md).
+[`docs/reference/secs-ii-encoding.md`](../../docs/reference/secs-ii-encoding.md).
 
 ## Concepts
 

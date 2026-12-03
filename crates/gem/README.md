@@ -37,7 +37,7 @@ Over SECS-I, initialization starts when the line opens, since SECS-I has no Sele
 - [Trying it](#trying-it)
 - [How it is tested](#how-it-is-tested)
 
-GEM behaviour in detail, and what real equipment does differently: [`docs/gem.md`](../../docs/gem.md).
+GEM behaviour in detail, and what real equipment does differently: [`docs/concepts/gem-behaviour.md`](../../docs/concepts/gem-behaviour.md); every message and acknowledge code: [`docs/reference/gem-messages.md`](../../docs/reference/gem-messages.md); a step-by-step tutorial: [`docs/tutorial/04-gem-host.md`](../../docs/tutorial/04-gem-host.md).
 
 ## Quick start
 

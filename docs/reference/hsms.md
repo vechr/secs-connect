@@ -4,6 +4,10 @@ A reference for reading HSMS traces and for checking the `hsms` crate against th
 (SEMI E37 generic services, E37.1 single-session mode). Every byte sequence here is asserted
 in the `hsms` tests.
 
+See also: [Tutorial 3](../tutorial/03-talking-hsms.md) for using `hsms`,
+[Internals: `hsms`](../internals/hsms.md) for how the connection is built,
+[Troubleshooting](../how-to/troubleshooting.md#hsms) for symptoms.
+
 ## The frame
 
 Every HSMS message, data or control, is one frame:

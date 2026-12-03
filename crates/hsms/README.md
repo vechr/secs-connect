@@ -12,7 +12,7 @@ equipment, carrying [`secs2`](../secs2) messages. Async, on tokio.
 - [Trying it against equipment](#trying-it-against-equipment)
 - [How it is tested](#how-it-is-tested)
 
-The wire format and the state tables are in [`docs/hsms.md`](../../docs/hsms.md); the API
+The wire format and the state tables are in [`docs/reference/hsms.md`](../../docs/reference/hsms.md) (implementation: [`docs/internals/hsms.md`](../../docs/internals/hsms.md)); the API
 reference is `cargo doc -p hsms --open`.
 
 ## Getting connected

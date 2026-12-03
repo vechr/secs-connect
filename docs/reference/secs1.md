@@ -3,6 +3,10 @@
 A reference for reading SECS-I traces and for checking the `secs1` crate against the
 standard (SEMI E4-0699). Every byte sequence here is asserted in the `secs1` tests.
 
+See also: [Tutorial 7](../tutorial/07-secs1-tools.md) for using `secs1`,
+[Internals: `secs1`](../internals/secs1.md) for how the line is built,
+[Troubleshooting](../how-to/troubleshooting.md#secs-i) for symptoms.
+
 ## The line
 
 RS-232, 8 data bits, no parity, 1 stop bit (E4 §4.1); 9600, 4800, 2400, 1200 or 300 baud

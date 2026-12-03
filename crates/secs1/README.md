@@ -14,7 +14,7 @@ any byte stream you open yourself.
 - [Trying it against equipment](#trying-it-against-equipment)
 - [How it is tested](#how-it-is-tested)
 
-The wire format and the protocol are in [`docs/secs1.md`](../../docs/secs1.md); the API
+The wire format and the protocol are in [`docs/reference/secs1.md`](../../docs/reference/secs1.md) (implementation: [`docs/internals/secs1.md`](../../docs/internals/secs1.md)); the API
 reference is `cargo doc -p secs1 --open`. The API is the `hsms` crate's: code written for one
 moves to the other by changing the handle type and the configuration.
 

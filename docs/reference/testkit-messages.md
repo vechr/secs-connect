@@ -1,11 +1,11 @@
 # testkit: supported messages
 
-Every SECS-II message the simulated equipment of [`testkit`](../crates/testkit) understands,
+Every SECS-II message the simulated equipment of [`testkit`](../../crates/testkit) understands,
 with the request, the reply, and what the GEM model does. This is the built-in behaviour
 (`Response::Default`); any message can be answered differently with `Equipment::once` or
 `EquipmentBuilder::on`.
 
-Notation: SML as in [`secs2`](../crates/secs2). `ID` is an ID in the equipment's format
+Notation: SML as in [`secs2`](../../crates/secs2). `ID` is an ID in the equipment's format
 (`EquipmentBuilder::id_format`, `U4` by default); IDs from the host are accepted in any
 integer width or as text, and a list of IDs either as `<L <U4 1> <U4 2>>` or as one vector
 `<U4 1 2>`. "All" means the list may be empty to ask for everything.
@@ -150,7 +150,7 @@ let builder = Equipment::builder()
 | A scripted response (`once`, `on`) | used instead of the model; `Response::Default` falls back to it |
 
 The HSMS behaviour (select, linktest, separate, reject reasons, timers) is in the
-[`testkit` README](../crates/testkit/README.md#hsms).
+[`testkit` README](../../crates/testkit/README.md#hsms).
 
 ## Conformance to the E5 definitions
 

@@ -636,6 +636,7 @@ dependencies = [
  "gem",
  "hsms",
  "proptest",
+ "secs1",
  "secs2",
  "tokio",
  "tracing",

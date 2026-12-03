@@ -187,7 +187,7 @@ mod tests {
 
     #[test]
     fn s1f1_to_device_7_as_in_the_docs() {
-        // docs/secs1.md, "The block".
+        // docs/reference/secs1.md, "The block".
         let block = Block {
             header: Header::new(false, 7, 1, 1, true, 1),
             data: Vec::new(),

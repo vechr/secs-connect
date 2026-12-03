@@ -4,15 +4,21 @@ A reference for reading hex dumps and for checking `secs2` against the standard
 (SEMI E5 §6). Every example here is a test in `crates/secs2/tests/golden.rs` or the unit
 tests.
 
+See also: [Tutorial 2](../tutorial/02-messages.md) for using `secs2`,
+[Internals: `secs2`](../internals/secs2.md) for how the codec is built.
+
 ## Where the body sits
 
 A SECS-II message body travels inside a transport frame. Over HSMS (SEMI E37) the frame is:
 
-```
+```text
 ┌──────────────┬────────────────────────── 10-byte header ─────────────────────────┬──────────┐
 │ length (4 B) │ session id (2) │ W+stream (1) │ function (1) │ PType │ SType │ system bytes (4) │ body … │
 └──────────────┴───────────────────────────────────────────────────────────────────┴──────────┘
 ```
+
+Over SECS-I (SEMI E4) the same 10-byte header starts every block, with the R-bit, the
+E-bit and a block number instead of PType and SType ([SECS-I reference](secs1.md)).
 
 `secs2` handles only the **body**; stream, function and W-bit come from the header and are
 given to `Message::decode_body`. The stream shares its byte with the W-bit (high bit), which
@@ -22,7 +28,7 @@ is why a stream is 0–127.
 
 Every item starts with a format byte and 1–3 length bytes:
 
-```
+```text
  format byte                 length bytes (big-endian)
 ┌─────────────────┬─────┐   ┌──────┬──────┬──────┐
 │ format code (6) │ n(2)│   │  1st │ (2nd)│ (3rd)│     n = number of length bytes, 1..3
@@ -73,31 +79,31 @@ Any other code is undefined and refused.
 
 **One binary byte 0xAA** — E5 §6.5 a
 
-```
+```text
 21 01 AA                       <B 0xAA>
 ```
 
 **Three ASCII characters** — E5 §6.5 b
 
-```
+```text
 41 03 41 42 43                 <A "ABC">
 ```
 
 **Three I2 values** — E5 §6.5 c
 
-```
+```text
 69 06 00 01 FF FE 12 34        <I2 1 -2 4660>
 ```
 
 **One F4** — E5 §6.5 d
 
-```
+```text
 91 04 C2 ED 40 00              <F4 -118.625>
 ```
 
 **S5F1 alarm report body** — E5 §6.5 e (17 bytes)
 
-```
+```text
 01 03                          <L [3]
    21 01 04                       <B 0x04>          ALCD
    65 01 11                       <I1 17>           ALID
@@ -107,7 +113,7 @@ Any other code is undefined and refused.
 
 **S2F33 define report** — DATAID 1, report 100 with VIDs 1001 and 1002
 
-```
+```text
 01 02                          <L [2]
    B1 04 00 00 00 01              <U4 1>                     DATAID
    01 01                          <L [1]
@@ -120,7 +126,7 @@ Any other code is undefined and refused.
 
 **Length-byte boundaries**
 
-```
+```text
 21 FF ……(255 bytes)            <B> with 255 bytes: 1 length byte
 22 01 00 ……(256 bytes)         256 bytes: 2 length bytes
 23 01 00 00 ……                 65,536 bytes: 3 length bytes
@@ -130,7 +136,7 @@ A9 02 02 58 ……                 300 U2 values = 600 bytes: the length counts 
 
 **Empty items** — zero length, still one length byte
 
-```
+```text
 01 00                          <L [0]>
 B1 00                          <U4>
 41 00                          <A "">
