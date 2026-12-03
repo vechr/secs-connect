@@ -1,0 +1,208 @@
+# gem
+
+A SECS/GEM (SEMI E30) **host** for one piece of equipment, over HSMS-SS ([`hsms`](../hsms))
+carrying SECS-II messages ([`secs2`](../secs2)).
+
+- [Quick start](#quick-start)
+- [What happens after connecting](#what-happens-after-connecting)
+- [Events from the equipment](#events-from-the-equipment)
+- [Requests](#requests)
+- [IDs and their formats](#ids-and-their-formats)
+- [Configuration](#configuration)
+- [Typed messages without the host](#typed-messages-without-the-host)
+- [Errors](#errors)
+- [Trying it](#trying-it)
+- [How it is tested](#how-it-is-tested)
+
+GEM behaviour in detail, and what real equipment does differently: [`docs/gem.md`](../../docs/gem.md).
+
+## Quick start
+
+```rust,no_run
+use gem::{EventLink, GemConfig, GemEvent, GemHost, Id, ReportDefinition};
+
+# async fn run() -> Result<(), gem::Error> {
+let mut config = GemConfig::default();
+// RPTID 100 = VIDs 1001 (LotId) and 1002 (Recipe), sent with CEID 2001 (LotStarted).
+config.reports = vec![ReportDefinition::new(100u32, [1001u32, 1002])];
+config.links = vec![EventLink::new(2001u32, [100u32])];
+config.init.enable_alarms = true;
+
+let transport = hsms::Config::active("192.168.0.10:5000".parse().unwrap(), 0);
+let (host, mut events) = GemHost::start(transport, config).await?;
+
+while let Some(event) = events.recv().await {
+    match event {
+        GemEvent::Initialized(report) if !report.succeeded() => eprintln!("{:#?}", report.steps),
+        GemEvent::Collection(e) if e.ceid == Id::from(2001u32) => {
+            println!("lot started: {:?}", e.value(&Id::from(1001u32)));
+        }
+        GemEvent::Alarm(a) if a.is_set() => println!("ALARM {}: {}", a.alid, a.text),
+        _ => {}
+    }
+}
+# Ok(())
+# }
+```
+
+## What happens after connecting
+
+Every time the connection is selected (first connect and every reconnect), the host runs:
+
+1. **S1F13** establish communications, repeated every `establish_retry` (10 s) until COMMACK 0.
+   If the equipment sends its own S1F13 first, the host accepts it and that counts.
+2. `init.request_online` → **S1F17**.
+3. `init.set_time` → **S2F31** with `config.clock()` (UTC `YYYYMMDDhhmmsscc` by default).
+4. When `reports` or `links` are configured (`init.define_reports`, on by default):
+   **S2F37** disable all events → **S2F33** delete all reports → **S2F33** define
+   `reports` → **S2F35** link `links` → **S2F37** enable the linked CEIDs (skipped when linking
+   was refused).
+5. `init.enable_alarms` → **S5F3** for all alarms; equipment that refuses or aborts that form
+   gets S5F5 and one S5F3 per alarm.
+6. `control_state_svid` → **S1F3** of that SV, read as the E30 control state.
+
+Then `GemEvent::Initialized(report)` tells what each step got back (`report.steps`, each an
+acknowledge code or an error). A refused step does not stop the others. A dropped connection
+stops the sequence, which starts over on the next connection.
+
+## Events from the equipment
+
+The host answers these itself, **before** the application sees them, so an application that
+is slow to read never makes the equipment's T3 expire:
+
+| Equipment sends | Host answers | Application gets |
+| --------------- | ------------ | ---------------- |
+| S6F11 event report | S6F12 ACKC6 0 (1 if malformed) | `Collection(CollectionEvent)` with values named by VID |
+| S5F1 alarm | S5F2 ACKC5 0 (1 if malformed) | `Alarm(Alarm)` — `is_set()`, `category()`, `alid`, `text` |
+| S10F1 terminal text | S10F2 ACKC10 0 | `Terminal(TerminalText)` |
+| S1F13 | S1F14 COMMACK 0 | `Communicating` |
+| S1F1 | S1F2 `<L [0]>` | — |
+| S9Fx | — (S9 needs no reply) | `EquipmentError(S9Message)`; the request it names has already failed |
+| anything else | `SxF0` abort (or nothing, with `Unhandled::Forward`) | `Unhandled(Incoming)` |
+
+Replies are only sent when the equipment set the W-bit. Also: `Communicating` /
+`NotCommunicating`, `Initialized`, `Malformed { message, error }`, and
+`Transport(hsms::Event)` for connection events. `GemEvents::recv` returns `None` once the
+host is closed.
+
+**Event report decoding.** S6F11 carries values only. The host remembers the reports it
+defined (initialization and `define_reports`), so `CollectionEvent::value(&vid)` finds a value
+by VID and `values()` lists them all. A report the host did not define, or one whose value
+count does not match its definition, keeps its values with `vids: None`.
+
+## Requests
+
+Each is one `async` call that sends the primary, waits for the reply and parses it:
+
+| Stream | Calls |
+| ------ | ----- |
+| 1 | `are_you_there`, `establish_communications`, `request_online`, `request_offline`, `status_values`, `status_variable_names`, `data_variable_names`, `event_names`, `control_state` |
+| 2 | `equipment_constants`, `set_equipment_constants`, `equipment_constant_names`, `date_time`, `set_date_time`, `define_reports`, `delete_all_reports`, `link_events`, `enable_events`, `host_command` |
+| 5 | `enable_alarms`, `enable_all_alarms`, `list_alarms` |
+| 6 | `request_event_report` |
+| 7 | `process_program_inquire`, `send_process_program`, `request_process_program`, `delete_process_programs`, `process_program_list` |
+| 10 | `terminal_display` |
+| any | `send` (raw), `reply` / `abort` (for forwarded primaries), `hsms()` |
+
+Acknowledge codes come back as `Ack { kind, code }`: `is_ok()` (code 0), `is_accepted()` (also
+ONLACK 2, HCACK 4, ACKC7 6), and `Display` with E5's meaning, e.g.
+`DRACK 4 (denied: at least one VID does not exist)`.
+
+```rust,no_run
+# async fn run(host: gem::GemHost) -> Result<(), gem::Error> {
+use secs2::Item;
+let reply = host.host_command("PP-SELECT", &[(Item::ascii("PPID"), Item::ascii("ETCH-A"))]).await?;
+if !reply.hcack.is_accepted() {
+    for (name, cpack) in &reply.parameters {
+        eprintln!("{name}: {cpack}");
+    }
+}
+# Ok(())
+# }
+```
+
+## IDs and their formats
+
+`Id` is a number or a text, without a width: `U2 7` and `U4 7` from the equipment are both
+`Id::Num(7)`, so lookups work whatever width a tool uses. The width the host **sends** is set
+per kind, from the equipment's GEM manual:
+
+```rust
+use gem::{GemConfig, IdFormat, IdFormats};
+let mut config = GemConfig::default();
+config.ids = IdFormats { ceid: IdFormat::U2, vid: IdFormat::U4, rptid: IdFormat::U4, ..IdFormats::default() };
+```
+
+A wrong format is the most common reason for DRACK/LRACK 2 ("invalid format"). An ID that
+does not fit its format (300 as `U1`, text as `U4`) is an `Error::IdFormat` before anything is
+sent.
+
+## Configuration
+
+| Field | Default | |
+| ----- | ------- | - |
+| `ids` | all `U4` | ID formats, per kind |
+| `dataid` | 1 | DATAID of S2F33/S2F35 |
+| `reports`, `links` | none | defined and linked at initialization |
+| `init` | report steps on, others off | `request_online`, `set_time`, `define_reports`, `enable_alarms` |
+| `establish_retry` | 10 s | pause between refused S1F13 |
+| `unhandled` | `Abort` | or `Forward`: the application answers |
+| `control_state_svid` | none | read at initialization and by `control_state(None)` |
+| `clock` | UTC, 16 characters | the TIME sent with S2F31 |
+
+The transport (address, device id, T3…T8, linktest) is `hsms::Config`.
+
+## Typed messages without the host
+
+`gem::messages::{s1, s2, s5, s6, s7, s9, s10}` hold the builders and parsers the host uses, for
+applications driving `hsms` directly:
+
+```rust
+use gem::messages::{s2, s6};
+use gem::{IdFormats, ReportDefinition};
+
+let define = s2::s2f33(&1u32.into(), &[ReportDefinition::new(100u32, [1001u32])], &IdFormats::default()).unwrap();
+assert_eq!(define.to_string(), "S2F33 W <L [2] <U4 1> <L [1] <L [2] <U4 100> <L [1] <U4 1001>>>>> .");
+
+let s6f11 = secs2::Message::from_sml("S6F11 W <L [3] <U4 1> <U4 2001> <L [0]>>").unwrap();
+assert_eq!(s6::parse_s6f11(&s6f11).unwrap().ceid, 2001u32.into());
+```
+
+Parsers are lenient where equipment legitimately differ (ID width, `B` or `U1` codes, `A` or
+`J` text) and strict about structure.
+
+## Errors
+
+| Error | When |
+| ----- | ---- |
+| `Hsms(e)` | transport: not selected, T3, connection lost, Reject, **`Refused(S9Error)`** (the equipment answered with S9F1/3/5/7/11), closed |
+| `Aborted { stream }` | the equipment answered `SxF0` |
+| `UnexpectedReply { expected, got }` | another message came back |
+| `Format { message, detail }` | the reply's structure is not E5's |
+| `IdFormat { id, format }` | an ID does not fit its configured format |
+| `NotConfigured(what)` | e.g. `control_state(None)` without `control_state_svid` |
+
+## Trying it
+
+```bash
+cargo run -p gem --example gem_host -- 192.168.0.10:5000 \
+    --report 100:1001,1002 --link 2001:100 --online --alarms --control 1002
+```
+
+prints the initialization steps with their acknowledge codes, then every event report (values
+by VID), alarm and terminal message.
+
+## How it is tested
+
+| Suite | What it proves |
+| ----- | -------------- |
+| unit tests | every builder's exact SML and every parser's accepted variants and refusals, ACK meanings, IDs in every format, report decoding, the TIME calendar (every day for 1,000 years) |
+| `tests/initialization.rs` | the sequence step by step, byte-exact, against a scripted equipment: S1F13 retries (refused, aborted), equipment-initiated S1F13, the full order, refused and aborted steps, re-run after reconnect, disconnect mid-sequence, ID formats per kind, an ID that does not fit, the alarm fallback |
+| `tests/equipment_messages.rs` | S6F11 acknowledged and named (narrower ID widths too), 50 reports acknowledged while the application reads nothing, no reply without W-bit, malformed reports/alarms, alarms, terminal text, S1F1, Abort vs Forward, S9 failing the named request at once, transport events, the stream ending, drop closes |
+| `tests/requests.rs` | every request: the exact message sent and the reply parsed; abort, wrong shape, T3, ID misfit, after close |
+| `tests/properties.rs` | every parser on arbitrary bodies never panics; IDs round-trip and misfit exactly per format; builders accept exactly the IDs that fit; decoding keeps every value |
+| `tests/interop.rs` | against an independent open-source GEM equipment (Python): full initialization accepted, a collection event decoded with the VIDs defined, an alarm, a host command (HCACK 4 and 1), S6F15, S2F29, an unsupported request refused with S9F5 at once |
+
+Fifteen bugs injected into the GEM layer and the S9 matcher were each caught. The interop test
+runs when `SECS_INTEROP_PYTHON` points at a Python with
+`tests/interop/requirements.txt` installed.

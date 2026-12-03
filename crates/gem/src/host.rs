@@ -1,0 +1,829 @@
+//! [`GemHost`]: a GEM host on top of an HSMS-SS connection.
+//!
+//! A dispatcher task reads the connection's events. It answers what the GEM layer owns —
+//! event reports (S6F11), alarms (S5F1), terminal text (S10F1), the equipment's S1F13 and
+//! S1F1 — **before** handing them to the application, so a slow application never makes the
+//! equipment's T3 expire. Every time the connection is selected it runs the initialization
+//! sequence (establish communications, then the configured steps) in a task of its own.
+//!
+//! The dispatcher and the initialization hold only weak references to the host: when the
+//! application drops its last [`GemHost`], the connection closes and they end.
+
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+
+use hsms::{Event, Hsms, Incoming};
+use secs2::{Item, Message};
+use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
+use tracing::{debug, info, warn};
+
+use crate::Error;
+use crate::ack::Ack;
+use crate::config::{GemConfig, Unhandled};
+use crate::id::Id;
+use crate::messages::s1::{EventName, OnlineData, VariableName};
+use crate::messages::s2::{ConstantName, HostCommandReply};
+use crate::messages::s5::Alarm;
+use crate::messages::s7::ProcessProgram;
+use crate::messages::s9::S9Message;
+use crate::messages::s10::TerminalText;
+use crate::messages::{s1, s2, s5, s6, s7, s9, s10};
+use crate::reports::{CollectionEvent, EventLink, ReportDefinition, ReportRegistry};
+use crate::state::{CommState, ControlState};
+
+/// What the GEM host reports. Read them from [`GemEvents`].
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum GemEvent {
+    /// Communications are established (an S1F13/S1F14 exchange succeeded).
+    Communicating,
+    /// The connection ended; communications must be established again.
+    NotCommunicating,
+    /// The initialization sequence finished, with the outcome of each step.
+    Initialized(InitReport),
+    /// An event report, already acknowledged (S6F12), its values named by VID.
+    Collection(CollectionEvent),
+    /// An alarm set or cleared, already acknowledged (S5F2).
+    Alarm(Alarm),
+    /// Text from the equipment's terminal, already acknowledged (S10F2).
+    Terminal(TerminalText),
+    /// A stream 9 error: the equipment could not handle something the host sent. A
+    /// transaction it names has already failed with [`hsms::Error::Refused`].
+    EquipmentError(S9Message),
+    /// A primary the GEM layer does not handle. With [`Unhandled::Abort`] it has been
+    /// answered with `SxF0` when it expected a reply; with [`Unhandled::Forward`] the
+    /// application must answer it.
+    Unhandled(Incoming),
+    /// A primary the GEM layer handles, whose body is malformed. It was answered with a
+    /// non-zero acknowledge code, or an abort.
+    Malformed {
+        /// The message.
+        message: Message,
+        /// What was wrong.
+        error: String,
+    },
+    /// A transport event: connected, selected, disconnected, and the unusual ones.
+    Transport(Event),
+}
+
+/// The outcome of one initialization step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InitStep {
+    /// The step, e.g. `"S2F33 define reports"`.
+    pub step: &'static str,
+    /// The equipment's acknowledge code, or why the step failed.
+    pub outcome: Result<Option<Ack>, String>,
+}
+
+impl InitStep {
+    /// Whether the step succeeded: no error and, if acknowledged, accepted.
+    pub fn succeeded(&self) -> bool {
+        matches!(&self.outcome, Ok(None))
+            || matches!(&self.outcome, Ok(Some(ack)) if ack.is_accepted())
+    }
+}
+
+/// The outcome of the initialization sequence.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct InitReport {
+    /// What the equipment said it is, from S1F14.
+    pub online: s1::OnlineData,
+    /// How many S1F13 were sent before communications were established.
+    pub establish_attempts: u32,
+    /// The optional steps, in order.
+    pub steps: Vec<InitStep>,
+    /// The control state, when a ControlState SVID is configured and could be read.
+    pub control_state: Option<ControlState>,
+}
+
+impl InitReport {
+    /// Whether every step succeeded.
+    pub fn succeeded(&self) -> bool {
+        self.steps.iter().all(InitStep::succeeded)
+    }
+}
+
+/// The stream of [`GemEvent`]s. Keep reading it; it ends when the host is closed.
+#[derive(Debug)]
+pub struct GemEvents {
+    rx: mpsc::UnboundedReceiver<GemEvent>,
+}
+
+impl GemEvents {
+    /// The next event, or `None` once the host is closed and every event was read.
+    pub async fn recv(&mut self) -> Option<GemEvent> {
+        self.rx.recv().await
+    }
+
+    /// The next event if one is waiting.
+    pub fn try_recv(&mut self) -> Option<GemEvent> {
+        self.rx.try_recv().ok()
+    }
+}
+
+/// A GEM host: one equipment, over HSMS-SS.
+///
+/// ```no_run
+/// use gem::{EventLink, GemConfig, GemEvent, GemHost, Id, ReportDefinition};
+///
+/// # async fn run() -> Result<(), gem::Error> {
+/// let mut config = GemConfig::default();
+/// config.reports = vec![ReportDefinition::new(100u32, [1001u32, 1002])]; // LotId, Recipe
+/// config.links = vec![EventLink::new(2001u32, [100u32])];               // LotStarted
+///
+/// let transport = hsms::Config::active("192.168.0.10:5000".parse().unwrap(), 0);
+/// let (host, mut events) = GemHost::start(transport, config).await?;
+///
+/// while let Some(event) = events.recv().await {
+///     match event {
+///         GemEvent::Initialized(report) => println!("ready: {}", report.online.mdln),
+///         GemEvent::Collection(e) => println!("CEID {} lot {:?}", e.ceid, e.value(&Id::from(1001u32))),
+///         GemEvent::Alarm(a) => println!("alarm {} {}: {}", a.alid, if a.is_set() { "set" } else { "cleared" }, a.text),
+///         _ => {}
+///     }
+/// }
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Clone)]
+pub struct GemHost {
+    shared: Arc<Shared>,
+}
+
+struct Shared {
+    hsms: Hsms,
+    config: GemConfig,
+    registry: Mutex<ReportRegistry>,
+    comm: watch::Sender<CommState>,
+    control: watch::Sender<Option<ControlState>>,
+    /// Taken by the dispatcher when the connection ends, so `GemEvents` ends too.
+    events: Mutex<Option<mpsc::UnboundedSender<GemEvent>>>,
+}
+
+impl std::fmt::Debug for GemHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GemHost")
+            .field("hsms", &self.shared.hsms)
+            .field("comm", &*self.shared.comm.borrow())
+            .finish_non_exhaustive()
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+impl Shared {
+    fn emit(&self, event: GemEvent) {
+        if let Some(events) = &*lock(&self.events) {
+            let _ = events.send(event);
+        }
+    }
+
+    fn set_comm(&self, state: CommState) {
+        let changed = self.comm.send_if_modified(|current| {
+            let changed = *current != state;
+            *current = state;
+            changed
+        });
+        if changed {
+            info!(?state, "GEM communication state");
+            self.emit(match state {
+                CommState::Communicating => GemEvent::Communicating,
+                CommState::NotCommunicating => GemEvent::NotCommunicating,
+            });
+        }
+    }
+}
+
+impl GemHost {
+    /// Starts the HSMS connection and the GEM host on it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Hsms`] when the transport configuration is invalid or the passive address
+    /// cannot be bound.
+    pub async fn start(
+        transport: hsms::Config,
+        config: GemConfig,
+    ) -> Result<(GemHost, GemEvents), Error> {
+        let (hsms, events) = Hsms::start(transport).await?;
+        Ok(GemHost::attach(hsms, events, config))
+    }
+
+    /// Runs a GEM host on an HSMS connection started elsewhere. Takes over its event
+    /// stream; transport events come back as [`GemEvent::Transport`].
+    pub fn attach(hsms: Hsms, events: hsms::Events, config: GemConfig) -> (GemHost, GemEvents) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let selected = hsms.state() == hsms::State::Selected;
+        let shared = Arc::new(Shared {
+            hsms,
+            config,
+            registry: Mutex::new(ReportRegistry::default()),
+            comm: watch::channel(CommState::NotCommunicating).0,
+            control: watch::channel(None).0,
+            events: Mutex::new(Some(tx)),
+        });
+        tokio::spawn(dispatch(Arc::downgrade(&shared), events, selected));
+        (GemHost { shared }, GemEvents { rx })
+    }
+
+    /// The HSMS connection, for raw messages and transport state.
+    pub fn hsms(&self) -> &Hsms {
+        &self.shared.hsms
+    }
+
+    /// The configuration.
+    pub fn config(&self) -> &GemConfig {
+        &self.shared.config
+    }
+
+    /// The communication state.
+    pub fn comm_state(&self) -> CommState {
+        *self.shared.comm.borrow()
+    }
+
+    /// A receiver that sees every communication state change.
+    pub fn comm_state_changes(&self) -> watch::Receiver<CommState> {
+        self.shared.comm.subscribe()
+    }
+
+    /// The last control state read, if any.
+    pub fn last_control_state(&self) -> Option<ControlState> {
+        *self.shared.control.borrow()
+    }
+
+    /// The report definitions in force (from initialization and
+    /// [`define_reports`](GemHost::define_reports)).
+    pub fn reports(&self) -> ReportRegistry {
+        lock(&self.shared.registry).clone()
+    }
+
+    /// Waits until communications are established.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Hsms`] with [`hsms::Error::Closed`] if the host is closed first.
+    pub async fn wait_communicating(&self) -> Result<(), Error> {
+        let mut comm = self.comm_state_changes();
+        let mut transport = self.shared.hsms.state_changes();
+        loop {
+            if *comm.borrow_and_update() == CommState::Communicating {
+                return Ok(());
+            }
+            if *transport.borrow_and_update() == hsms::State::Closed {
+                return Err(Error::Hsms(hsms::Error::Closed));
+            }
+            tokio::select! {
+                changed = comm.changed() => if changed.is_err() { return Err(Error::Hsms(hsms::Error::Closed)) },
+                changed = transport.changed() => if changed.is_err() { return Err(Error::Hsms(hsms::Error::Closed)) },
+            }
+        }
+    }
+
+    /// Closes the connection (Separate.req) for good.
+    pub async fn close(&self) {
+        self.shared.hsms.close().await;
+    }
+
+    /// Sends any message; with the W-bit, returns the reply.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Hsms`].
+    pub async fn send(&self, message: Message) -> Result<Option<Message>, Error> {
+        Ok(self.shared.hsms.send(message).await?)
+    }
+
+    /// Replies to a primary forwarded as [`GemEvent::Unhandled`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Hsms`].
+    pub async fn reply(&self, to: &Incoming, body: Option<Item>) -> Result<(), Error> {
+        Ok(self.shared.hsms.reply(to, body).await?)
+    }
+
+    /// Aborts (`SxF0`) a primary forwarded as [`GemEvent::Unhandled`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Hsms`].
+    pub async fn abort(&self, to: &Incoming) -> Result<(), Error> {
+        Ok(self.shared.hsms.abort(to).await?)
+    }
+
+    /// Sends a primary with the W-bit and returns its reply.
+    async fn transact(&self, message: Message) -> Result<Message, Error> {
+        let stream = message.stream();
+        self.send(message).await?.ok_or(Error::Aborted { stream })
+    }
+
+    // ---- Stream 1 -----------------------------------------------------------------------
+
+    /// S1F1/S1F2: are you there; MDLN and SOFTREV.
+    pub async fn are_you_there(&self) -> Result<OnlineData, Error> {
+        s1::parse_s1f2(&self.transact(s1::s1f1()).await?)
+    }
+
+    /// S1F13/S1F14: establish communications. On COMMACK 0 the state becomes
+    /// [`CommState::Communicating`].
+    pub async fn establish_communications(&self) -> Result<(Ack, OnlineData), Error> {
+        let (ack, online) = s1::parse_s1f14(&self.transact(s1::s1f13()).await?)?;
+        if ack.is_ok() {
+            self.shared.set_comm(CommState::Communicating);
+        }
+        Ok((ack, online))
+    }
+
+    /// S1F15/S1F16: request off-line.
+    pub async fn request_offline(&self) -> Result<Ack, Error> {
+        s1::parse_s1f16(&self.transact(s1::s1f15()).await?)
+    }
+
+    /// S1F17/S1F18: request on-line.
+    pub async fn request_online(&self) -> Result<Ack, Error> {
+        s1::parse_s1f18(&self.transact(s1::s1f17()).await?)
+    }
+
+    /// S1F3/S1F4: status variable values, in the order asked; none asks for all.
+    pub async fn status_values(&self, svids: &[Id]) -> Result<Vec<Item>, Error> {
+        s1::parse_s1f4(
+            &self
+                .transact(s1::s1f3(svids, &self.shared.config.ids)?)
+                .await?,
+        )
+    }
+
+    /// S1F11/S1F12: status variable namelist; none asks for all.
+    pub async fn status_variable_names(&self, svids: &[Id]) -> Result<Vec<VariableName>, Error> {
+        s1::parse_s1f12(
+            &self
+                .transact(s1::s1f11(svids, &self.shared.config.ids)?)
+                .await?,
+        )
+    }
+
+    /// S1F21/S1F22: data variable namelist; none asks for all.
+    pub async fn data_variable_names(&self, vids: &[Id]) -> Result<Vec<VariableName>, Error> {
+        s1::parse_s1f22(
+            &self
+                .transact(s1::s1f21(vids, &self.shared.config.ids)?)
+                .await?,
+        )
+    }
+
+    /// S1F23/S1F24: collection event namelist; none asks for all.
+    pub async fn event_names(&self, ceids: &[Id]) -> Result<Vec<EventName>, Error> {
+        s1::parse_s1f24(
+            &self
+                .transact(s1::s1f23(ceids, &self.shared.config.ids)?)
+                .await?,
+        )
+    }
+
+    /// Reads the equipment's ControlState status variable (`svid`, or the configured one).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotConfigured`] without an SVID, [`Error::Format`] when the value is not a
+    /// control state, and the transport errors.
+    pub async fn control_state(&self, svid: Option<&Id>) -> Result<ControlState, Error> {
+        let svid = svid
+            .or(self.shared.config.control_state_svid.as_ref())
+            .ok_or(Error::NotConfigured("control_state_svid"))?;
+        let values = self.status_values(std::slice::from_ref(svid)).await?;
+        let state = values
+            .first()
+            .and_then(ControlState::from_item)
+            .ok_or_else(|| Error::Format {
+                message: "S1F4".into(),
+                detail: format!(
+                    "ControlState value {:?} is not a control state",
+                    values.first()
+                ),
+            })?;
+        self.shared.control.send_replace(Some(state));
+        Ok(state)
+    }
+
+    // ---- Stream 2 -----------------------------------------------------------------------
+
+    /// S2F13/S2F14: equipment constant values; none asks for all.
+    pub async fn equipment_constants(&self, ecids: &[Id]) -> Result<Vec<Item>, Error> {
+        s2::parse_s2f14(
+            &self
+                .transact(s2::s2f13(ecids, &self.shared.config.ids)?)
+                .await?,
+        )
+    }
+
+    /// S2F15/S2F16: set equipment constants.
+    pub async fn set_equipment_constants(&self, values: &[(Id, Item)]) -> Result<Ack, Error> {
+        s2::parse_s2f16(
+            &self
+                .transact(s2::s2f15(values, &self.shared.config.ids)?)
+                .await?,
+        )
+    }
+
+    /// S2F29/S2F30: equipment constant namelist; none asks for all.
+    pub async fn equipment_constant_names(&self, ecids: &[Id]) -> Result<Vec<ConstantName>, Error> {
+        s2::parse_s2f30(
+            &self
+                .transact(s2::s2f29(ecids, &self.shared.config.ids)?)
+                .await?,
+        )
+    }
+
+    /// S2F17/S2F18: the equipment's date and time.
+    pub async fn date_time(&self) -> Result<String, Error> {
+        s2::parse_s2f18(&self.transact(s2::s2f17()).await?)
+    }
+
+    /// S2F31/S2F32: set the equipment's date and time.
+    pub async fn set_date_time(&self, time: &str) -> Result<Ack, Error> {
+        s2::parse_s2f32(&self.transact(s2::s2f31(time)).await?)
+    }
+
+    /// S2F33/S2F34: define reports. On DRACK 0 the definitions are recorded, so event
+    /// reports carrying them are decoded with their VIDs.
+    pub async fn define_reports(&self, reports: &[ReportDefinition]) -> Result<Ack, Error> {
+        let config = &self.shared.config;
+        let message = s2::s2f33(&config.dataid, reports, &config.ids)?;
+        let ack = s2::parse_s2f34(&self.transact(message).await?)?;
+        if ack.is_ok() {
+            lock(&self.shared.registry).define(reports);
+        }
+        Ok(ack)
+    }
+
+    /// S2F33/S2F34 with no definitions: delete every report and its links.
+    pub async fn delete_all_reports(&self) -> Result<Ack, Error> {
+        let config = &self.shared.config;
+        let message = s2::s2f33(&config.dataid, &[], &config.ids)?;
+        let ack = s2::parse_s2f34(&self.transact(message).await?)?;
+        if ack.is_ok() {
+            lock(&self.shared.registry).clear();
+        }
+        Ok(ack)
+    }
+
+    /// S2F35/S2F36: link reports to events.
+    pub async fn link_events(&self, links: &[EventLink]) -> Result<Ack, Error> {
+        let config = &self.shared.config;
+        s2::parse_s2f36(
+            &self
+                .transact(s2::s2f35(&config.dataid, links, &config.ids)?)
+                .await?,
+        )
+    }
+
+    /// S2F37/S2F38: enable or disable event reports; no CEIDs means every event.
+    pub async fn enable_events(&self, enable: bool, ceids: &[Id]) -> Result<Ack, Error> {
+        s2::parse_s2f38(
+            &self
+                .transact(s2::s2f37(enable, ceids, &self.shared.config.ids)?)
+                .await?,
+        )
+    }
+
+    /// S2F41/S2F42: host command.
+    ///
+    /// ```no_run
+    /// # async fn run(host: gem::GemHost) -> Result<(), gem::Error> {
+    /// use secs2::Item;
+    /// let reply = host.host_command("PP-SELECT", &[(Item::ascii("PPID"), Item::ascii("ETCH-A"))]).await?;
+    /// if !reply.hcack.is_accepted() {
+    ///     println!("refused: {}", reply.hcack);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn host_command(
+        &self,
+        rcmd: impl Into<Item>,
+        parameters: &[(Item, Item)],
+    ) -> Result<HostCommandReply, Error> {
+        s2::parse_s2f42(&self.transact(s2::s2f41(rcmd, parameters)).await?)
+    }
+
+    // ---- Stream 5 -----------------------------------------------------------------------
+
+    /// S5F3/S5F4: enable or disable an alarm, or with `None` every alarm.
+    pub async fn enable_alarms(&self, enable: bool, alid: Option<&Id>) -> Result<Ack, Error> {
+        s5::parse_s5f4(
+            &self
+                .transact(s5::s5f3(enable, alid, &self.shared.config.ids)?)
+                .await?,
+        )
+    }
+
+    /// Enables every alarm: S5F3 with a zero-length ALID, which E5 defines as "all alarms".
+    /// Equipment that refuses or aborts that form gets the alarms one by one instead: S5F5
+    /// to list them, then an S5F3 for each. Returns the first refusal, or ACKC5 0.
+    pub async fn enable_all_alarms(&self) -> Result<Ack, Error> {
+        match self.enable_alarms(true, None).await {
+            Ok(ack) if ack.is_ok() => return Ok(ack),
+            Ok(ack) => debug!(%ack, "S5F3 for all alarms refused; enabling one by one"),
+            Err(Error::Aborted { .. }) => {
+                debug!("S5F3 for all alarms aborted; enabling one by one")
+            }
+            Err(e) => return Err(e),
+        }
+        let mut result = Ack {
+            kind: crate::ack::AckKind::Ackc5,
+            code: 0,
+        };
+        for alarm in self.list_alarms(&[]).await? {
+            let ack = self.enable_alarms(true, Some(&alarm.alid)).await?;
+            if !ack.is_ok() && result.is_ok() {
+                result = ack;
+            }
+        }
+        Ok(result)
+    }
+
+    /// S5F5/S5F6: list alarms; none asks for all.
+    pub async fn list_alarms(&self, alids: &[Id]) -> Result<Vec<Alarm>, Error> {
+        s5::parse_s5f6(
+            &self
+                .transact(s5::s5f5(alids, &self.shared.config.ids)?)
+                .await?,
+        )
+    }
+
+    // ---- Stream 6 -----------------------------------------------------------------------
+
+    /// S6F15/S6F16: the report of an event, decoded like an S6F11.
+    pub async fn request_event_report(&self, ceid: &Id) -> Result<CollectionEvent, Error> {
+        let reply = self
+            .transact(s6::s6f15(ceid, &self.shared.config.ids)?)
+            .await?;
+        let report = s6::parse_s6f16(&reply)?;
+        Ok(lock(&self.shared.registry).decode(report))
+    }
+
+    // ---- Stream 7 -----------------------------------------------------------------------
+
+    /// S7F1/S7F2: may the host send a process program of `length` bytes?
+    pub async fn process_program_inquire(&self, ppid: &str, length: u32) -> Result<Ack, Error> {
+        s7::parse_s7f2(&self.transact(s7::s7f1(ppid, length)).await?)
+    }
+
+    /// S7F3/S7F4: send a process program.
+    pub async fn send_process_program(&self, program: &ProcessProgram) -> Result<Ack, Error> {
+        s7::parse_s7f4(&self.transact(s7::s7f3(program)).await?)
+    }
+
+    /// S7F5/S7F6: fetch a process program; `None` when the equipment denies it.
+    pub async fn request_process_program(
+        &self,
+        ppid: &str,
+    ) -> Result<Option<ProcessProgram>, Error> {
+        s7::parse_s7f6(&self.transact(s7::s7f5(ppid)).await?)
+    }
+
+    /// S7F17/S7F18: delete process programs; none deletes all.
+    pub async fn delete_process_programs(&self, ppids: &[&str]) -> Result<Ack, Error> {
+        s7::parse_s7f18(&self.transact(s7::s7f17(ppids)).await?)
+    }
+
+    /// S7F19/S7F20: the process programs the equipment holds.
+    pub async fn process_program_list(&self) -> Result<Vec<String>, Error> {
+        s7::parse_s7f20(&self.transact(s7::s7f19()).await?)
+    }
+
+    // ---- Stream 10 ----------------------------------------------------------------------
+
+    /// S10F3/S10F4: show a line of text on the equipment's terminal `tid`.
+    pub async fn terminal_display(&self, tid: u8, text: &str) -> Result<Ack, Error> {
+        s10::parse_s10f4(&self.transact(s10::s10f3(tid, text)).await?)
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The dispatcher.
+
+async fn dispatch(shared: Weak<Shared>, mut events: hsms::Events, already_selected: bool) {
+    let mut init: Option<JoinHandle<()>> = None;
+    if already_selected {
+        init = Some(tokio::spawn(initialize(shared.clone())));
+    }
+    while let Some(event) = events.recv().await {
+        let Some(host) = shared.upgrade() else {
+            break;
+        };
+        match event {
+            Event::Primary(incoming) => handle_primary(&host, incoming).await,
+            Event::Selected => {
+                if let Some(previous) = init.take() {
+                    previous.abort();
+                }
+                host.emit(GemEvent::Transport(Event::Selected));
+                init = Some(tokio::spawn(initialize(shared.clone())));
+            }
+            Event::Disconnected { reason } => {
+                if let Some(running) = init.take() {
+                    running.abort();
+                }
+                host.set_comm(CommState::NotCommunicating);
+                host.emit(GemEvent::Transport(Event::Disconnected { reason }));
+            }
+            other => host.emit(GemEvent::Transport(other)),
+        }
+    }
+    if let Some(running) = init.take() {
+        running.abort();
+    }
+    // The connection is closed for good: end the application's event stream.
+    if let Some(host) = shared.upgrade() {
+        lock(&host.events).take();
+    }
+}
+
+/// Answers `incoming` with `body` when it expects a reply; failures (the connection just
+/// dropped) are only logged: the event is still reported.
+async fn answer(host: &Shared, incoming: &Incoming, body: Item) {
+    if incoming.message.w_bit() {
+        if let Err(e) = host.hsms.reply(incoming, Some(body)).await {
+            debug!(error = %e, message = %incoming.message.name(), "could not answer");
+        }
+    }
+}
+
+async fn handle_primary(host: &Shared, incoming: Incoming) {
+    let m = &incoming.message;
+    let malformed = |error: Error| GemEvent::Malformed {
+        message: incoming.message.clone(),
+        error: error.to_string(),
+    };
+    match (m.stream(), m.function()) {
+        (6, 11) => match s6::parse_s6f11(m) {
+            Ok(report) => {
+                answer(host, &incoming, s6::s6f12(0)).await;
+                let event = lock(&host.registry).decode(report);
+                host.emit(GemEvent::Collection(event));
+            }
+            Err(e) => {
+                answer(host, &incoming, s6::s6f12(1)).await;
+                host.emit(malformed(e));
+            }
+        },
+        (5, 1) => match s5::parse_s5f1(m) {
+            Ok(alarm) => {
+                answer(host, &incoming, s5::s5f2(0)).await;
+                host.emit(GemEvent::Alarm(alarm));
+            }
+            Err(e) => {
+                answer(host, &incoming, s5::s5f2(1)).await;
+                host.emit(malformed(e));
+            }
+        },
+        (10, 1) => match s10::parse_s10f1(m) {
+            Ok(text) => {
+                answer(host, &incoming, s10::s10f2(0)).await;
+                host.emit(GemEvent::Terminal(text));
+            }
+            Err(e) => {
+                answer(host, &incoming, s10::s10f2(1)).await;
+                host.emit(malformed(e));
+            }
+        },
+        (1, 13) => {
+            // The equipment establishes communications: accept (E30 host behaviour).
+            answer(host, &incoming, s1::s1f14(0)).await;
+            host.set_comm(CommState::Communicating);
+        }
+        (1, 1) => answer(host, &incoming, Item::empty_list()).await,
+        (9, _) => match s9::parse_s9(m) {
+            Ok(s9) => {
+                warn!(%s9, "equipment reported an error");
+                host.emit(GemEvent::EquipmentError(s9));
+            }
+            Err(e) => host.emit(malformed(e)),
+        },
+        _ => {
+            if host.config.unhandled == Unhandled::Abort && m.w_bit() {
+                if let Err(e) = host.hsms.abort(&incoming).await {
+                    debug!(error = %e, "could not abort an unhandled primary");
+                }
+            }
+            host.emit(GemEvent::Unhandled(incoming));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Initialization.
+
+/// Whether an error means the connection is gone, so initialization should stop rather than
+/// carry on with the next step.
+fn connection_gone(e: &Error) -> bool {
+    matches!(
+        e,
+        Error::Hsms(hsms::Error::NotSelected | hsms::Error::ConnectionLost | hsms::Error::Closed)
+    )
+}
+
+async fn initialize(shared: Weak<Shared>) {
+    let Some(report) = run_initialization(&shared).await else {
+        return;
+    };
+    if let Some(host) = shared.upgrade() {
+        if report.succeeded() {
+            info!(mdln = %report.online.mdln, "GEM initialization complete");
+        } else {
+            warn!(?report.steps, "GEM initialization had failed steps");
+        }
+        host.emit(GemEvent::Initialized(report));
+    }
+}
+
+/// The sequence; `None` when the connection or the host went away.
+async fn run_initialization(shared: &Weak<Shared>) -> Option<InitReport> {
+    let mut report = InitReport::default();
+    let host = || shared.upgrade().map(|shared| GemHost { shared });
+
+    // Establish communications, until accepted.
+    loop {
+        let gem = host()?;
+        if gem.comm_state() == CommState::Communicating && report.establish_attempts > 0 {
+            break; // the equipment's own S1F13 got there first
+        }
+        report.establish_attempts += 1;
+        match gem.establish_communications().await {
+            Ok((ack, online)) if ack.is_ok() => {
+                report.online = online;
+                break;
+            }
+            Ok((ack, _)) => debug!(%ack, "S1F13 refused; retrying"),
+            Err(e) if connection_gone(&e) => return None,
+            Err(e) => debug!(error = %e, "S1F13 failed; retrying"),
+        }
+        let retry = gem.shared.config.establish_retry;
+        drop(gem);
+        tokio::time::sleep(retry).await;
+    }
+
+    let gem = host()?;
+    let config = gem.shared.config.clone();
+    drop(gem);
+
+    macro_rules! step {
+        ($name:literal, |$g:ident| $call:expr) => {{
+            let $g = host()?;
+            let outcome = $call.await;
+            drop($g);
+            if let Err(ref e) = outcome {
+                if connection_gone(e) {
+                    return None;
+                }
+            }
+            let ok = matches!(&outcome, Ok(ack) if Ack::is_accepted(*ack));
+            report.steps.push(InitStep {
+                step: $name,
+                outcome: outcome.map(Some).map_err(|e| e.to_string()),
+            });
+            ok
+        }};
+    }
+
+    if config.init.request_online {
+        step!("S1F17 request on-line", |g| g.request_online());
+    }
+    if config.init.set_time {
+        let time = (config.clock)();
+        step!("S2F31 set date and time", |g| g.set_date_time(&time));
+    }
+    if config.init.define_reports && !(config.reports.is_empty() && config.links.is_empty()) {
+        step!("S2F37 disable all events", |g| g.enable_events(false, &[]));
+        step!("S2F33 delete all reports", |g| g.delete_all_reports());
+        if !config.reports.is_empty() {
+            step!("S2F33 define reports", |g| g
+                .define_reports(&config.reports));
+        }
+        if !config.links.is_empty() {
+            let linked = step!("S2F35 link events", |g| g.link_events(&config.links));
+            if linked {
+                let ceids: Vec<Id> = config.links.iter().map(|l| l.ceid.clone()).collect();
+                step!("S2F37 enable linked events", |g| g
+                    .enable_events(true, &ceids));
+            }
+        }
+    }
+    if config.init.enable_alarms {
+        step!("S5F3 enable all alarms", |g| g.enable_all_alarms());
+    }
+    if config.control_state_svid.is_some() {
+        let gem = host()?;
+        match gem.control_state(None).await {
+            Ok(state) => report.control_state = Some(state),
+            Err(e) if connection_gone(&e) => return None,
+            Err(e) => debug!(error = %e, "could not read the control state"),
+        }
+    }
+    Some(report)
+}

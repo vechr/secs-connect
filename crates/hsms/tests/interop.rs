@@ -46,6 +46,11 @@ fn python() -> Option<String> {
     python
 }
 
+/// Held for the whole of each test. `free_port` releases the port before Python binds it,
+/// and Windows may hand the same port to the other test's `free_port` meanwhile (Python's
+/// listener then shares it through SO_REUSEADDR), so the two tests take turns.
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -127,6 +132,7 @@ async fn send(hsms: &Hsms, sml: &str) -> Message {
 #[tokio::test(flavor = "multi_thread")]
 async fn host_active_against_passive_equipment() {
     let Some(python) = python() else { return };
+    let _turn = ONE_AT_A_TIME.lock().await;
     init_tracing();
     let port = free_port();
     let _equipment = start_equipment(&python, "passive", port);
@@ -178,14 +184,16 @@ async fn host_active_against_passive_equipment() {
     tokio::time::sleep(Duration::from_millis(2500)).await;
     assert_eq!(hsms.state(), State::Selected);
 
-    // A message the simulator does not implement: no reply, so T3 fires and the session
-    // survives (E37.1 row 6).
+    // A message the simulator does not implement: it answers S9F5 (unrecognized function)
+    // naming our S2F17, so the request fails at once, not at T3, and the session survives.
+    let started = std::time::Instant::now();
     let unknown = hsms.send(Message::from_sml("S2F17 W").unwrap()).await;
-    eprintln!("S2F17 W -> {unknown:?}");
+    eprintln!("S2F17 W -> {unknown:?} after {:?}", started.elapsed());
     assert!(matches!(
         unknown,
-        Err(hsms::Error::ReplyTimeout { .. }) | Ok(Some(_))
+        Err(hsms::Error::Refused(hsms::S9Error::UnrecognizedFunction))
     ));
+    assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(hsms.state(), State::Selected);
     send(&hsms, "S1F1 W").await;
 
@@ -197,6 +205,7 @@ async fn host_active_against_passive_equipment() {
 #[tokio::test(flavor = "multi_thread")]
 async fn host_passive_against_active_equipment() {
     let Some(python) = python() else { return };
+    let _turn = ONE_AT_A_TIME.lock().await;
     init_tracing();
     let mut cfg = config(Config::passive("127.0.0.1:0".parse().unwrap(), DEVICE_ID));
     cfg.timeouts.linktest = None;

@@ -132,6 +132,7 @@ Session ids with the high bit set (some SECS-I ↔ HSMS converters set the R-bit
 | Periodic linktest, or `linktest()`, unanswered within T6 | close |
 | No reply within T3 | `Error::ReplyTimeout`, session kept |
 | Reject.req for an open transaction | that `send` fails with `Error::Rejected` |
+| S9F1/3/5/7/11 whose header names an open transaction | that `send` fails at once with `Error::Refused` |
 | A control response for no open transaction | Reject.req reason 3 |
 | PType other than 0 | Reject.req reason 2 |
 | Deselect.req or an undefined SType | Reject.req reason 1 |
@@ -155,9 +156,11 @@ RUST_LOG=hsms=trace cargo run -p hsms --example probe -- 192.168.0.10:5000 0   #
 `probe` selects, sends S1F13, S1F1, S1F11, S1F21, S1F23 and S1F3, prints each reply as SML,
 then prints what the equipment sends until Ctrl-C.
 
-Equipment that does not implement a message usually answers with an S9 error message
-(S9F3 unknown stream, S9F5 unknown function) instead of a reply; at this layer that arrives
-as a `Primary` and the `send` ends with T3. The GEM layer will turn those into errors.
+Equipment that does not implement a message usually answers with a stream 9 error message
+(S9F3 unknown stream, S9F5 unknown function, …) carrying the header of the refused message,
+instead of a reply. `hsms` matches that header to the open transaction and fails its `send`
+at once with `Error::Refused(S9Error)`, rather than at T3; the S9 itself still arrives as a
+`Primary`.
 
 ## How it is tested
 
@@ -169,7 +172,7 @@ as a `Primary` and the `send` ends with T3. The GEM layer will turn those into e
 | `tests/transactions.rs` | reply matching, T3 bounds (lower and upper), replies in any order, 1,000 concurrent transactions, colliding system bytes, abort, reject, bad body, connection loss, cancellation, reply/abort bytes, R-bit, the order quirk |
 | `tests/control.rs` | linktest both ways, periodic linktest, T6, Select while selected, Reject reasons 1/2/3 with their byte 2, stray reject, length and T8 violations, many messages per segment, one message over many segments |
 | `tests/robustness.rs` | random headers and frames round-trip, arbitrary bytes never panic the reader, every strict prefix is truncated, a selected peer sending garbage never brings the host down |
-| `tests/interop.rs` | against an independent open-source GEM equipment (Python), both active and passive: Select, S1F13, S1F1, S1F11, S1F3, S2F29, linktest, an unimplemented message (T3), Separate |
+| `tests/interop.rs` | against an independent open-source GEM equipment (Python), both active and passive: Select, S1F13, S1F1, S1F11, S1F3, S2F29, linktest, an unimplemented message refused with S9F5 at once, Separate |
 
 The suite also runs clean ten times in a row and under 64 parallel test threads, and was
 checked by injecting bugs into the connection (select system bytes, select status, reply

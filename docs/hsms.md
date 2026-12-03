@@ -132,8 +132,11 @@ A second connection while one is in use is closed immediately (E37.1 R1-2).
   silently.
 - Equipment that does not implement a message usually sends an S9 error message (S9F3
   unrecognized stream, S9F5 unrecognized function, S9F7 illegal data, …) carrying the
-  offending message's 10-byte header, instead of replying. That is a SECS-II matter, handled
-  by the GEM layer.
+  offending message's 10-byte header (MHEAD), instead of replying. When an MHEAD names an
+  open transaction — same system bytes, stream and function — `hsms` fails that `send` at
+  once with `Error::Refused(S9Error)` instead of letting it wait for T3. S9F9 and S9F13 name
+  no transaction of the host's and only arrive as events. The S9 is always delivered as a
+  `Primary` too.
 - E37.1 §9.1: a message defined as single-block in SECS-II should stay within 254 bytes
   (10-byte header + 244), for equipment that bridges to SECS-I. `hsms` does not split or
   limit messages; keep it in mind when talking through a converter.

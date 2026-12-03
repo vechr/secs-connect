@@ -59,6 +59,7 @@
 //! | No reply within T3 | [`Error::ReplyTimeout`]; the connection stays up |
 //! | A reply nobody waits for | [`Event::UnexpectedReply`] |
 //! | Reject.req for an open transaction | that call fails with [`Error::Rejected`] |
+//! | S9F1/3/5/7/11 naming an open transaction | that call fails at once with [`Error::Refused`] |
 //! | A response for no open transaction | Reject.req reason 3 |
 //! | PType other than 0 | Reject.req reason 2 |
 //! | Deselect.req or an undefined SType | Reject.req reason 1 |
@@ -78,7 +79,7 @@ mod header;
 
 pub use config::{Config, Mode, Quirks, Timeouts};
 pub use connection::Hsms;
-pub use error::Error;
+pub use error::{Error, S9Error};
 pub use event::{DisconnectReason, Event, Events, Incoming, State};
 pub use frame::{Frame, FrameError, read_frame};
 pub use header::{
@@ -89,7 +90,3 @@ pub use header::{
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 struct CrateReadme;
-
-#[cfg(doctest)]
-#[doc = include_str!("../../../README.md")]
-struct WorkspaceReadme;

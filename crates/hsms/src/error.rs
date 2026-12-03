@@ -27,6 +27,9 @@ pub enum Error {
     ConnectionLost,
     /// The peer answered with Reject.req.
     Rejected(RejectReason),
+    /// The equipment refused the message with a stream 9 error message (SEMI E5 §10.9),
+    /// whose MHEAD named this transaction, instead of replying.
+    Refused(S9Error),
     /// The handle was closed.
     Closed,
     /// `reply` was called for a message that expects none (W-bit clear, or not a primary).
@@ -52,6 +55,7 @@ impl fmt::Display for Error {
             Error::LinktestTimeout => f.write_str("T6 timeout waiting for Linktest.rsp"),
             Error::ConnectionLost => f.write_str("the connection ended before the reply"),
             Error::Rejected(reason) => write!(f, "the peer rejected the message: reason {reason}"),
+            Error::Refused(s9) => write!(f, "the equipment refused the message: {s9}"),
             Error::Closed => f.write_str("the HSMS handle is closed"),
             Error::NoReplyExpected => f.write_str("the message is not a primary expecting a reply"),
             Error::Encode(e) => write!(f, "cannot encode the body: {e}"),
@@ -68,6 +72,59 @@ impl std::error::Error for Error {
             Error::Decode(e) => Some(e),
             _ => None,
         }
+    }
+}
+
+/// The stream 9 error messages that carry the header (MHEAD) of the message they refuse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum S9Error {
+    /// S9F1: unrecognized device id.
+    UnrecognizedDeviceId,
+    /// S9F3: unrecognized stream.
+    UnrecognizedStream,
+    /// S9F5: unrecognized function.
+    UnrecognizedFunction,
+    /// S9F7: illegal data (the body is not what the message requires).
+    IllegalData,
+    /// S9F11: data too long.
+    DataTooLong,
+}
+
+impl S9Error {
+    /// The S9 function for a refusal that carries an MHEAD, or `None`.
+    pub fn from_function(function: u8) -> Option<S9Error> {
+        Some(match function {
+            1 => S9Error::UnrecognizedDeviceId,
+            3 => S9Error::UnrecognizedStream,
+            5 => S9Error::UnrecognizedFunction,
+            7 => S9Error::IllegalData,
+            11 => S9Error::DataTooLong,
+            _ => return None,
+        })
+    }
+
+    /// The S9 function number.
+    pub fn function(self) -> u8 {
+        match self {
+            S9Error::UnrecognizedDeviceId => 1,
+            S9Error::UnrecognizedStream => 3,
+            S9Error::UnrecognizedFunction => 5,
+            S9Error::IllegalData => 7,
+            S9Error::DataTooLong => 11,
+        }
+    }
+}
+
+impl fmt::Display for S9Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let what = match self {
+            S9Error::UnrecognizedDeviceId => "unrecognized device id",
+            S9Error::UnrecognizedStream => "unrecognized stream",
+            S9Error::UnrecognizedFunction => "unrecognized function",
+            S9Error::IllegalData => "illegal data",
+            S9Error::DataTooLong => "data too long",
+        };
+        write!(f, "S9F{} {what}", self.function())
     }
 }
 

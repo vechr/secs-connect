@@ -23,6 +23,7 @@ use tracing::{debug, trace, warn};
 
 use crate::Error;
 use crate::config::{Config, Mode};
+use crate::error::S9Error;
 use crate::event::{DisconnectReason, Event, Events, Incoming, State};
 use crate::frame::{Frame, FrameError, read_frame};
 use crate::header::{Header, PTYPE_SECS2, RejectReason, SType, SelectStatus};
@@ -892,6 +893,40 @@ fn handle_frame(inner: &Inner, frame: Frame) -> Option<DisconnectReason> {
     None
 }
 
+/// S9F1/3/5/7/11 carry the 10-byte header (MHEAD) of the message the equipment refuses,
+/// instead of a reply. When it names one of our open transactions, fail that transaction
+/// now rather than at T3.
+fn refuse_named_transaction(inner: &Inner, message: &Message) {
+    if message.stream() != 9 {
+        return;
+    }
+    let Some(s9) = S9Error::from_function(message.function()) else {
+        return;
+    };
+    let Some(mhead) = message
+        .body()
+        .and_then(Item::as_bytes)
+        .and_then(|b| <[u8; Header::LEN]>::try_from(b).ok())
+    else {
+        return;
+    };
+    let mhead = Header::from_bytes(mhead);
+    let mut link = lock(&inner.link);
+    let names_it = link.pending.get(&mhead.system_bytes).is_some_and(|p| {
+        p.waiting
+            == Waiting::Data {
+                stream: mhead.stream(),
+                function: mhead.function(),
+            }
+    });
+    if names_it {
+        if let Some(p) = link.pending.remove(&mhead.system_bytes) {
+            debug!(%mhead, %s9, "equipment refused a transaction");
+            let _ = p.tx.send(Err(Error::Refused(s9)));
+        }
+    }
+}
+
 fn handle_data(inner: &Inner, frame: Frame) {
     let h = frame.header;
     if let Some(pending) = inner.take_data_waiter(&h) {
@@ -906,6 +941,7 @@ fn handle_data(inner: &Inner, frame: Frame) {
         inner.config.decode_limits,
     ) {
         Ok(message) => {
+            refuse_named_transaction(inner, &message);
             let incoming = Incoming { message, header: h };
             inner.emit(if incoming.message.is_primary() {
                 Event::Primary(incoming)

@@ -78,7 +78,7 @@ pub use item::{Item, encoding};
 pub use message::Message;
 
 /// Compiles and runs the README examples as doctests, so the documentation cannot drift.
-/// (The workspace README is tested by the `hsms` crate, which depends on both layers.)
+/// (The workspace README is tested by the `testkit` crate, which reaches every layer.)
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 struct CrateReadme;

@@ -501,3 +501,82 @@ async fn quirk_order_matching_picks_the_oldest_of_the_right_kind() {
     let _ = p1;
     hsms.close().await;
 }
+
+async fn send_s9(peer: &mut Peer, function: u8, mhead: &Header) {
+    peer.send(&Frame {
+        header: Header::data(1, 9, function, false, 0x9999),
+        body: Item::binary(mhead.to_bytes().to_vec()).to_bytes().unwrap(),
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn s9_naming_the_transaction_fails_it_at_once() {
+    let (hsms, mut events, mut peer, _l) =
+        selected_host_with(|c| c.timeouts.t3 = Duration::from_secs(60)).await;
+    for (function, expected) in [
+        (1, hsms::S9Error::UnrecognizedDeviceId),
+        (3, hsms::S9Error::UnrecognizedStream),
+        (5, hsms::S9Error::UnrecognizedFunction),
+        (7, hsms::S9Error::IllegalData),
+        (11, hsms::S9Error::DataTooLong),
+    ] {
+        let call = tokio::spawn({
+            let hsms = hsms.clone();
+            async move { hsms.send(Message::new(1, 21, true, None).unwrap()).await }
+        });
+        let primary = peer.recv().await;
+        send_s9(&mut peer, function, &primary.header).await;
+        let result = tokio::time::timeout(PROMPT, call)
+            .await
+            .expect("not after T3")
+            .unwrap();
+        assert!(
+            matches!(result, Err(Error::Refused(s9)) if s9 == expected),
+            "{result:?}"
+        );
+        // The S9 itself is still delivered.
+        match expect_event(&mut events, |e| matches!(e, Event::Primary(_))).await {
+            Event::Primary(incoming) => {
+                assert_eq!(incoming.message.name(), format!("S9F{function}"))
+            }
+            _ => unreachable!(),
+        }
+    }
+    hsms.close().await;
+}
+
+#[tokio::test]
+async fn s9_that_names_something_else_fails_nothing() {
+    let (hsms, mut events, mut peer, _l) = selected_host().await;
+    let call = tokio::spawn({
+        let hsms = hsms.clone();
+        async move { hsms.send(s1f3(1)).await }
+    });
+    let primary = peer.recv().await;
+    let h = primary.header;
+    // Other system bytes; same system bytes but another message; S9F9 (whose header is the
+    // equipment's own primary); an MHEAD of the wrong size.
+    send_s9(
+        &mut peer,
+        5,
+        &Header {
+            system_bytes: h.system_bytes ^ 1,
+            ..h
+        },
+    )
+    .await;
+    send_s9(&mut peer, 5, &Header::data(1, 2, 13, true, h.system_bytes)).await;
+    send_s9(&mut peer, 9, &h).await;
+    peer.send(&Frame {
+        header: Header::data(1, 9, 5, false, 1),
+        body: Item::binary(vec![0; 9]).to_bytes().unwrap(),
+    })
+    .await;
+    for _ in 0..4 {
+        expect_event(&mut events, |e| matches!(e, Event::Primary(_))).await;
+    }
+    peer.reply_to(&primary, vec![]).await;
+    assert_eq!(call.await.unwrap().unwrap().unwrap().function(), 4);
+    hsms.close().await;
+}
