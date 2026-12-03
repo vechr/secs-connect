@@ -130,12 +130,14 @@ mod id;
 mod link;
 mod model;
 mod response;
+mod standalone;
 
 pub use equipment::{Delivery, Equipment, EquipmentBuilder};
 pub use error::Error;
 pub use id::Id;
 pub use model::{ControlState, State};
 pub use response::Response;
+pub use standalone::GemModel;
 
 /// Compiles and runs the README examples as doctests, so the documentation cannot drift.
 #[cfg(doctest)]

@@ -60,7 +60,7 @@ pub enum Delivery {
 /// # }
 /// ```
 pub struct EquipmentBuilder {
-    model: Model,
+    pub(crate) model: Model,
     config: LinkConfig,
     handlers: HashMap<(u8, u8), Handler>,
     prompt: Duration,
