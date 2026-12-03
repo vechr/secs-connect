@@ -143,11 +143,18 @@ secs-connect/
 │   │   ├── tests/          initialization, equipment_messages, requests, more_messages,
 │   │   │                   secs1, properties, interop
 │   │   └── examples/gem_host  initialize a tool and print its events and alarms
-│   └── testkit/            simulated GEM equipment for testing hosts
-│       ├── src/            equipment (builder, handle), model (GEM), link (HSMS), response
-│       ├── tests/          model, model_more, faults, link, gem_host, robustness,
-│       │                   conformance, interop
-│       └── examples/equipment  a simulated reflow oven to point a host at
+│   ├── testkit/            simulated GEM equipment for testing hosts
+│   │   ├── src/            equipment (builder, handle), model (GEM), link (HSMS), response
+│   │   ├── tests/          model, model_more, faults, link, gem_host, robustness,
+│   │   │                   conformance, interop
+│   │   └── examples/equipment  a simulated reflow oven to point a host at
+│   └── tester-core/        engine of SECS Tester: SML templates with $variables, project
+│       ├── src/            file, workspace (first-match auto-reply), session (HSMS + monitor)
+│       ├── tests/          loopback (host and equipment sessions through their libraries)
+│       └── examples/run_project  run a .secsproj headless
+├── apps/
+│   └── secs-tester/        J-Tester-style desktop simulator (Tauri + Vue, vechr-ui);
+│                           see apps/secs-tester/README.md and docs/PRD.md
 ├── docs/                   documentation: start at docs/README.md
 │   ├── tutorial/           step by step, every example runs: first run, secs2, hsms,
 │   │                       a GEM host, requests, testing, SECS-I tools

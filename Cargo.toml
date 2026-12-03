@@ -1,6 +1,24 @@
 [workspace]
 resolver = "3"
-members = ["crates/secs2", "crates/hsms", "crates/secs1", "crates/gem", "crates/testkit"]
+members = [
+    "crates/secs2",
+    "crates/hsms",
+    "crates/secs1",
+    "crates/gem",
+    "crates/testkit",
+    "crates/tester-core",
+    "apps/secs-tester/src-tauri",
+]
+# The desktop app pulls in Tauri and a webview; plain `cargo build`/`cargo test` skip it.
+# Build it with `cargo build -p secs-tester` or `pnpm tauri dev` in apps/secs-tester.
+default-members = [
+    "crates/secs2",
+    "crates/hsms",
+    "crates/secs1",
+    "crates/gem",
+    "crates/testkit",
+    "crates/tester-core",
+]
 # cargo-fuzz targets need a nightly toolchain; they build on their own (`cargo +nightly fuzz`).
 exclude = ["crates/secs2/fuzz"]
 
