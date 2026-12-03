@@ -190,7 +190,8 @@ the `gem` host does, so both sides can be tested with mismatched formats. Lists 
 read either as a list of items (`<L <U4 1> <U4 2>>`) or as one vector (`<U4 1 2>`).
 
 Every message, with its request and reply structure and the codes, is listed in
-[`docs/testkit-messages.md`](../../docs/testkit-messages.md).
+[`docs/testkit-messages.md`](../../docs/testkit-messages.md). `tests/conformance.rs` checks each of them
+against the structures of a SEMI E5 message definition file.
 
 ## The equipment's own messages
 

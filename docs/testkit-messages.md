@@ -16,6 +16,7 @@ integer width or as text, and a list of IDs either as `<L <U4 1> <U4 2>>` or as 
 - [Equipment → host](#equipment--host)
 - [Messages not handled](#messages-not-handled)
 - [Conditions that apply to every message](#conditions-that-apply-to-every-message)
+- [Conformance to the E5 definitions](#conformance-to-the-e5-definitions)
 
 ## Host → equipment
 
@@ -150,3 +151,31 @@ let builder = Equipment::builder()
 
 The HSMS behaviour (select, linktest, separate, reject reasons, timers) is in the
 [`testkit` README](../crates/testkit/README.md#hsms).
+
+## Conformance to the E5 definitions
+
+`crates/testkit/tests/conformance.rs` checks this list against a SEMI E5 message definition
+file, `references/default_E005-00-1000.xsc` (third-party, not in the repository; the test
+passes with a note without it). It reads each definition as a template (list nesting, element
+counts, and the formats `A`, `B`, `Boolean`, `U1`; `V` stands for any format) and requires:
+
+- every reply above to fit the definition of its SxFy, for requests that make the reply as
+  full as it gets (names that exist, objections with their details);
+- every message the equipment sends of its own (S6F1, S6F11, S6F13, S5F1, S10F1, S2F17) to
+  fit its definition;
+- every request the `gem` host builds (streams 1, 2, 5, 6, 7, 10) to fit its definition.
+
+All do, except where the file contradicts E5 itself; there the simulator and the host follow
+E5 (and the EQS manual):
+
+| Message | The file | E5 |
+| ------- | -------- | -- |
+| S1F13 from the host | only the equipment's form, `<L [2] MDLN SOFTREV>` | the host sends `<L [0]>` |
+| S2F42 | `<L [2] HCACK <L CPNAME CPACK>>`, the `<L [2] CPNAME CPACK>` level missing | `<L [2] HCACK <L <L [2] CPNAME CPACK>…>>`; an empty list when no parameter is objected to |
+| S6F16 | a CEID alone | the body of S6F11: `<L [3] DATAID CEID <L <L [2] RPTID <L V…>>…>>` |
+
+Two choices within what E5 allows: acknowledge codes (CMDA, LIMITID in S2F48), which the file
+leaves open (`V`), are sent as `B`; STIME in S6F1 is written like the clock,
+`YYYYMMDDhhmmsscc` (16 characters, E5 TimeFormat 1), where the file's comment shows the
+12-character `yymmddhhmmss`.
+
