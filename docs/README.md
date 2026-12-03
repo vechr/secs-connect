@@ -15,7 +15,7 @@ The documentation has five parts. Each answers a different question:
 | [Internals](#internals) | "How is it implemented?" | to change or review the code |
 
 Every Rust example in these pages is compiled, and most are run, as part of `cargo test`
-(the doctests of `testkit`), so the examples cannot drift from the code.
+(the doctests of `secs-testkit`), so the examples cannot drift from the code.
 
 ## Where to start
 
@@ -31,16 +31,16 @@ Every Rust example in these pages is compiled, and most are run, as part of `car
 ## Tutorial
 
 Step by step, from nothing to a tested host. Each chapter builds on the one before; none
-needs real equipment, because each runs against the simulated tool of `testkit`.
+needs real equipment, because each runs against the simulated tool of `secs-testkit`.
 
 1. [First run](tutorial/01-first-run.md): install, start a simulated tool, watch a host talk
    to it.
 2. [Messages with `secs2`](tutorial/02-messages.md): items, messages, SML, the bytes.
 3. [Talking HSMS with `hsms`](tutorial/03-talking-hsms.md): connect, send, receive, reply.
-4. [A GEM host with `gem`](tutorial/04-gem-host.md): reports, events, alarms, initialization.
+4. [A GEM host with `secs-gem`](tutorial/04-gem-host.md): reports, events, alarms, initialization.
 5. [Requests and commands](tutorial/05-requests-and-commands.md): read values, set constants,
    remote commands, recipes.
-6. [Testing your host with `testkit`](tutorial/06-testing-your-host.md): scenarios and faults.
+6. [Testing your host with `secs-testkit`](tutorial/06-testing-your-host.md): scenarios and faults.
 7. [SECS-I tools with `secs1`](tutorial/07-secs1-tools.md): RS-232, terminal servers, the
    same GEM host.
 
@@ -79,16 +79,16 @@ needs real equipment, because each runs against the simulated tool of `testkit`.
   parser and printer.
 - [`hsms`](internals/hsms.md): the driver task, transactions, the select procedure, timers.
 - [`secs1`](internals/secs1.md): the half-duplex line, block transfer, message assembly.
-- [`gem`](internals/gem.md): transports, the dispatcher, initialization, the report registry,
+- [`secs-gem`](internals/gem.md): transports, the dispatcher, initialization, the report registry,
   typed messages.
-- [`testkit`](internals/testkit.md): the independent HSMS peer, the GEM model, scripts and
+- [`secs-testkit`](internals/testkit.md): the independent HSMS peer, the GEM model, scripts and
   faults, traces and spooling.
 
 ## The standards
 
 | Standard | Title | Crate |
 | -------- | ----- | ----- |
-| SEMI E5 | SECS-II, message content | `secs2`, `gem::messages` |
+| SEMI E5 | SECS-II, message content | `secs2`, `secs_gem::messages` |
 | SEMI E4 | SECS-I, message transfer over RS-232 | `secs1` |
 | SEMI E37 / E37.1 | HSMS generic services / single session | `hsms` |
-| SEMI E30 | GEM, the generic equipment model | `gem`, `testkit` |
+| SEMI E30 | GEM, the generic equipment model | `secs-gem`, `secs-testkit` |

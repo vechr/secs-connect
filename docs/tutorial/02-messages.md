@@ -16,7 +16,7 @@ Add it to a project:
 
 ```toml
 [dependencies]
-secs2 = { git = "https://github.com/zulfikar4568/secs-connect" }
+secs2 = "0.1"
 ```
 
 ## Step 1: build an item

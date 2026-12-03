@@ -1,4 +1,4 @@
-# Internals: `gem`
+# Internals: `secs-gem`
 
 How the GEM host is built. For using it, see [Tutorial 4](../tutorial/04-gem-host.md); for its
 behaviour, [GEM behaviour](../concepts/gem-behaviour.md).
@@ -36,8 +36,8 @@ Each message has a **builder** returning a `secs2::Message` and, for replies and
 primaries, a **parser** returning Rust values:
 
 ```rust
-use gem::messages::s2;
-use gem::{IdFormats, ReportDefinition};
+use secs_gem::messages::s2;
+use secs_gem::{IdFormats, ReportDefinition};
 use secs2::Message;
 
 let define = s2::s2f33(&1u32.into(), &[ReportDefinition::new(100u32, [1001u32])], &IdFormats::default())?;

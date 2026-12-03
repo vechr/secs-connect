@@ -4,20 +4,8 @@ members = [
     "crates/secs2",
     "crates/hsms",
     "crates/secs1",
-    "crates/gem",
-    "crates/testkit",
-    "crates/tester-core",
-    "apps/secs-tester/src-tauri",
-]
-# The desktop app pulls in Tauri and a webview; plain `cargo build`/`cargo test` skip it.
-# Build it with `cargo build -p secs-tester` or `pnpm tauri dev` in apps/secs-tester.
-default-members = [
-    "crates/secs2",
-    "crates/hsms",
-    "crates/secs1",
-    "crates/gem",
-    "crates/testkit",
-    "crates/tester-core",
+    "crates/secs-gem",
+    "crates/secs-testkit",
 ]
 # cargo-fuzz targets need a nightly toolchain; they build on their own (`cargo +nightly fuzz`).
 exclude = ["crates/secs2/fuzz"]
@@ -26,8 +14,18 @@ exclude = ["crates/secs2/fuzz"]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
-repository = "https://github.com/zulfikar4568/secs-connect"
-publish = false
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/vechr/secs-connect"
+homepage = "https://github.com/vechr/secs-connect"
+
+# The crates depend on each other at the same version; crates.io needs `version`
+# next to `path`. Bump all of them together.
+[workspace.dependencies]
+secs2 = { path = "crates/secs2", version = "0.1.0" }
+hsms = { path = "crates/hsms", version = "0.1.0" }
+secs1 = { path = "crates/secs1", version = "0.1.0" }
+secs-gem = { path = "crates/secs-gem", version = "0.1.0" }
+secs-testkit = { path = "crates/secs-testkit", version = "0.1.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

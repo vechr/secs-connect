@@ -17,8 +17,8 @@ something matches.
 Most problems are obvious in a trace of every message:
 
 ```bash
-RUST_LOG=hsms=trace,gem=debug cargo run …      # HSMS: every frame, with its header
-RUST_LOG=secs1=trace,gem=debug cargo run …     # SECS-I: every block and handshake
+RUST_LOG=hsms=trace,secs_gem=debug cargo run …      # HSMS: every frame, with its header
+RUST_LOG=secs1=trace,secs_gem=debug cargo run …     # SECS-I: every block and handshake
 ```
 
 The probes (`cargo run -p hsms --example probe`, `cargo run -p secs1 --example secs1_probe`)

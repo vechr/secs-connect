@@ -1,0 +1,29 @@
+[package]
+name = "secs-gem"
+description = "GEM (SEMI E30) host layer over HSMS-SS: typed SECS-II messages, initialization, event reports, alarms"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+homepage.workspace = true
+readme = "README.md"
+# Tests, fixtures and benches stay in the repository; the package is the library.
+include = ["src/**/*", "examples/**/*", "README.md", "Cargo.toml"]
+keywords = ["secs", "gem", "hsms", "semi", "semiconductor"]
+categories = ["network-programming", "asynchronous"]
+
+[dependencies]
+secs2.workspace = true
+hsms.workspace = true
+secs1.workspace = true
+tokio = { version = "1.54", features = ["sync", "rt", "time", "macros"] }
+tracing = "0.1.44"
+
+[dev-dependencies]
+tokio = { version = "1.54", features = ["sync", "rt", "rt-multi-thread", "time", "macros", "net", "signal"] }
+proptest = "1.12"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[lints]
+workspace = true

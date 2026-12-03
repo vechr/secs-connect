@@ -1,7 +1,7 @@
 # Collect data
 
 Every way GEM gets data from a tool to the host, when to use which, and how to set each up.
-Assumes [Tutorial 4](../tutorial/04-gem-host.md). Every example runs against `testkit`.
+Assumes [Tutorial 4](../tutorial/04-gem-host.md). Every example runs against `secs-testkit`.
 
 | You want | Use | Section |
 | -------- | --- | ------- |
@@ -20,9 +20,9 @@ The normal way. Define reports (sets of VIDs), link them to events (CEIDs); the 
 both at every connection, then enables the linked events:
 
 ```rust
-use gem::{EventLink, GemConfig, GemEvent, GemHost, Id, ReportDefinition};
+use secs_gem::{EventLink, GemConfig, GemEvent, GemHost, Id, ReportDefinition};
 use secs2::Item;
-use testkit::Equipment;
+use secs_testkit::Equipment;
 
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -82,7 +82,7 @@ manual ("report 1 is sent with every event and contains…"). Declare them, so t
 are named:
 
 ```rust
-use gem::{GemConfig, InitSteps, ReportDefinition};
+use secs_gem::{GemConfig, InitSteps, ReportDefinition};
 
 let config = GemConfig {
     // RPTIDs unique across the tool:
@@ -112,9 +112,9 @@ On request, `request_annotated_event_report` (S6F17) and `request_annotated_repo
 return the same form:
 
 ```rust
-use gem::{EventLink, GemConfig, GemEvent, GemHost, Id, ReportDefinition};
+use secs_gem::{EventLink, GemConfig, GemEvent, GemHost, Id, ReportDefinition};
 use secs2::Item;
-use testkit::Equipment;
+use secs_testkit::Equipment;
 
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -153,10 +153,10 @@ during a process, for instance. `start_trace` sends S2F23; the samples arrive as
 ```rust
 use std::time::Duration;
 
-use gem::messages::s2::TraceRequest;
-use gem::{GemConfig, GemEvent, GemHost, Id};
+use secs_gem::messages::s2::TraceRequest;
+use secs_gem::{GemConfig, GemEvent, GemHost, Id};
 use secs2::Item;
-use testkit::Equipment;
+use secs_testkit::Equipment;
 
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -206,9 +206,9 @@ ask for the spool with S6F23:
 ```rust
 use std::time::Duration;
 
-use gem::{EventLink, GemConfig, GemEvent, GemHost, ReportDefinition};
+use secs_gem::{EventLink, GemConfig, GemEvent, GemHost, ReportDefinition};
 use secs2::Item;
-use testkit::{Delivery, Equipment};
+use secs_testkit::{Delivery, Equipment};
 
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -276,7 +276,7 @@ LRACK 2 ("invalid format"). Take the formats from the GEM manual, or from the pr
 (the S1F24 reply shows how the tool writes its CEIDs and VIDs):
 
 ```rust
-use gem::{EventLink, GemConfig, IdFormat, IdFormats, ReportDefinition};
+use secs_gem::{EventLink, GemConfig, IdFormat, IdFormats, ReportDefinition};
 
 let config = GemConfig {
     ids: IdFormats {
@@ -305,6 +305,6 @@ every S2F15, S2F33, S2F35, S2F45 and S2F49 that long, and sends only on GRANT 0;
 the call fails with `Error::NotGranted`:
 
 ```rust
-let config = gem::GemConfig { multi_block_inquire: true, ..gem::GemConfig::default() };
+let config = secs_gem::GemConfig { multi_block_inquire: true, ..secs_gem::GemConfig::default() };
 # let _ = config;
 ```

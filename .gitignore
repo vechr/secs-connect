@@ -6,8 +6,3 @@
 # Third-party manuals and equipment message definitions: local reference only, never
 # committed. crates/secs2/tests/definition_files.rs reads them when present.
 /references
-
-# SECS Tester desktop app (Tauri + Vue)
-/apps/secs-tester/node_modules
-/apps/secs-tester/dist
-/apps/secs-tester/src-tauri/gen

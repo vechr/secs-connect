@@ -1,6 +1,6 @@
 # GEM messages
 
-Every SECS-II message the `gem` host sends or handles, the format of each data item it
+Every SECS-II message the `secs-gem` host sends or handles, the format of each data item it
 writes, and every acknowledge code with its meaning. Behaviour around these messages is in
 [GEM behaviour](../concepts/gem-behaviour.md); the simulated equipment's side is in
 [testkit messages](testkit-messages.md).
@@ -12,7 +12,7 @@ writes, and every acknowledge code with its meaning. Behaviour around these mess
 - [Acknowledge codes](#acknowledge-codes)
 
 Notation: SML; `…` repeats the element before it; H→E host to equipment, E→H equipment to
-host. The builders and parsers are in `gem::messages::{s1, s2, s5, s6, s7, s9, s10}`.
+host. The builders and parsers are in `secs_gem::messages::{s1, s2, s5, s6, s7, s9, s10}`.
 
 ## Messages
 
@@ -173,7 +173,7 @@ which come only with an objection.
 These meanings are what `Ack`'s `Display` prints:
 
 ```rust
-use gem::{Ack, AckKind};
+use secs_gem::{Ack, AckKind};
 
 let ack = |kind, code| Ack { kind, code };
 assert_eq!(ack(AckKind::Drack, 4).to_string(), "DRACK 4 (denied: at least one VID does not exist)");

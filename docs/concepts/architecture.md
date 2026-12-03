@@ -28,11 +28,11 @@ workspace has one crate per layer, so an application takes only what it needs:
 | `secs2` | nothing | encode, decode, print, parse SECS-II | I/O, know what a message means |
 | `hsms` | `secs2`, tokio | one HSMS-SS connection: connect/listen, select, linktest, transactions, timers, reconnection | GEM, split messages |
 | `secs1` | `secs2`, tokio (tokio-serial with `serial`) | one SECS-I line: block transfer, message assembly, transactions, timers | GEM |
-| `gem` | `secs2`, `hsms`, `secs1`, tokio | the E30 host: communication state, initialization, answering the tool, decoding reports, typed requests | the equipment side |
-| `testkit` | `secs2`, `hsms` (frame types only), tokio | a simulated equipment with a GEM model, scripts and faults | certify equipment |
+| `secs-gem` | `secs2`, `hsms`, `secs1`, tokio | the E30 host: communication state, initialization, answering the tool, decoding reports, typed requests | the equipment side |
+| `secs-testkit` | `secs2`, `hsms` (frame types only), tokio | a simulated equipment with a GEM model, scripts and faults | certify equipment |
 
 `hsms` and `secs1` have the same API (`start`, `send`, `reply`, `abort`, `close`, an
-`Events` stream); `gem` runs on either through a small transport layer.
+`Events` stream); `secs-gem` runs on either through a small transport layer.
 
 ## The path of a message
 
@@ -46,7 +46,7 @@ workspace has one crate per layer, so an application takes only what it needs:
                                                         │
                                                         ▼
                                          gem dispatcher task
-                                           1. parse S6F11 (gem::messages::s6)
+                                           1. parse S6F11 (secs_gem::messages::s6)
                                            2. reply S6F12 <B 0>  ──▶ hsms writer ──▶ tool
                                            3. decode with the ReportRegistry (values → VIDs)
                                                         │
@@ -62,15 +62,15 @@ handed over, so an application that is slow to read never makes the tool's T3 ex
 ```text
  your code: host.host_command("START", &params).await
    │
-   ▼  gem::messages::s2::s2f41()          builds the Message (typed → secs2::Item)
+   ▼  secs_gem::messages::s2::s2f41()          builds the Message (typed → secs2::Item)
    ▼  GemHost::transact()                 send with the W-bit, expect a reply
    ▼  hsms::Hsms::send()                  new system bytes; register the transaction;
    │                                      queue the frame for the writer task; wait (T3)
    │       … tool replies S2F42 …
    │  hsms driver: reply matches the open transaction (system bytes + SxF(y+1)) → oneshot
-   ▼  gem::messages::s2::parse_s2f42()    Message → HostCommandReply { hcack, parameters }
+   ▼  secs_gem::messages::s2::parse_s2f42()    Message → HostCommandReply { hcack, parameters }
    ▼
- Result<HostCommandReply, gem::Error>
+ Result<HostCommandReply, secs_gem::Error>
 ```
 
 Every request is one such round trip. Requests from many tasks run concurrently: the
@@ -91,7 +91,7 @@ transaction table matches each reply to its caller.
   application side: dropping the last handle stops them; `close().await` stops them and
   waits.
 - **Reconnection is internal.** A dropped connection is reopened by the driver (after T5 for
-  HSMS active mode, `reconnect` for SECS-I); `gem` re-runs initialization each time.
+  HSMS active mode, `reconnect` for SECS-I); `secs-gem` re-runs initialization each time.
 
 ## Errors
 
@@ -101,7 +101,7 @@ Each layer has its own error type and wraps the one below:
 secs2::Error          encode / decode / SML
   └─ hsms::Error      + timeouts, refusal (S9), rejection, connection state
   └─ secs1::Error     + send failed (retries), T3/T4, connection state
-      └─ gem::Error   Hsms(..) | Secs1(..) + aborted (SxF0), unexpected reply,
+      └─ secs_gem::Error   Hsms(..) | Secs1(..) + aborted (SxF0), unexpected reply,
                       body format, ID format, not configured, not granted
 ```
 
@@ -112,7 +112,7 @@ as an `Ack` value. Errors are for when there was no proper answer.
 
 **A dynamic item tree.** `secs2::Item` holds any body, the way it arrives. Equipment differs
 in formats and dialects (an ID as `U2` here, `U4` there), so a strict static type per message
-would refuse real traffic. Typing happens one level up, in `gem::messages`, with parsers that
+would refuse real traffic. Typing happens one level up, in `secs_gem::messages`, with parsers that
 are lenient about widths and strict about structure.
 
 **The host answers before the application sees.** S6F12, S5F2, S10F2, S6F14, S6F2 are sent by
@@ -125,12 +125,12 @@ configured ones, at every connection. The tool's state then never depends on his
 previous host, a crash halfway), at the cost of two extra messages per connection, and of
 forbidding two hosts on one tool.
 
-**`testkit` is an independent peer.** It does not use the `hsms` connection code, only its
+**`secs-testkit` is an independent peer.** It does not use the `hsms` connection code, only its
 frame types: the simulator is a second implementation of the protocol, so a bug in `hsms`
 cannot hide itself in the tests, and the simulator can break the protocol on purpose.
 
-**Same API for both transports.** `secs1` copies `hsms`'s handle, events and errors, so `gem`
-needs one thin adapter (`gem::transport`) and applications switch transport by changing
+**Same API for both transports.** `secs1` copies `hsms`'s handle, events and errors, so `secs-gem`
+needs one thin adapter (`secs_gem::transport`) and applications switch transport by changing
 the configuration.
 
 **No `unsafe`, bounded input.** Every crate forbids `unsafe`. Decoding is iterative and
@@ -146,8 +146,8 @@ allocation.
 | property tests | encode/decode and print/parse round trips over random trees; block splitting |
 | robustness | arbitrary and mutated bytes never panic a decoder or a connection |
 | protocol tests | each state table row of E37.1 and each branch of E4 against byte-level fake peers |
-| end to end | the `gem` host against `testkit`; `secs1` host against `secs1` equipment over pipes and TCP |
-| conformance | `testkit` replies and `gem` requests against a SEMI E5 definition file |
+| end to end | the `secs-gem` host against `secs-testkit`; `secs1` host against `secs1` equipment over pipes and TCP |
+| conformance | `secs-testkit` replies and `secs-gem` requests against a SEMI E5 definition file |
 | interop | against an independent open-source Python SECS/GEM implementation (HSMS and SECS-I) |
 | fuzzing | cargo-fuzz targets for the decoder and the SML parser |
 | documentation | every Rust example in these pages and the READMEs runs as a doctest |

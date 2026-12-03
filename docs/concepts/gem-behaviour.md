@@ -1,8 +1,8 @@
 # GEM behaviour
 
-How the `gem` crate behaves as a SEMI E30 host: the state models, what it does at every
+How the `secs-gem` crate behaves as a SEMI E30 host: the state models, what it does at every
 connection, what it answers on its own, how it handles refusals, and how real equipment
-differs from the standard. The API is in [`crates/gem/README.md`](../../crates/gem/README.md);
+differs from the standard. The API is in [`crates/secs-gem/README.md`](../../crates/secs-gem/README.md);
 every message is in the [GEM messages reference](../reference/gem-messages.md).
 
 ## The host and the equipment

@@ -1,0 +1,30 @@
+[package]
+name = "secs-testkit"
+description = "A simulated GEM equipment over HSMS-SS, with scripted replies and fault injection, for testing SECS/GEM hosts without a machine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+homepage.workspace = true
+readme = "README.md"
+# Tests, fixtures and benches stay in the repository; the package is the library.
+include = ["src/**/*", "examples/**/*", "README.md", "Cargo.toml"]
+keywords = ["secs", "gem", "hsms", "simulator", "testing"]
+categories = ["network-programming", "asynchronous", "development-tools::testing"]
+
+[dependencies]
+secs2.workspace = true
+hsms.workspace = true
+tokio = { version = "1.54", features = ["net", "io-util", "time", "sync", "rt", "macros"] }
+tracing = "0.1.44"
+
+[dev-dependencies]
+secs-gem.workspace = true
+secs1.workspace = true
+tokio = { version = "1.54", features = ["net", "io-util", "time", "sync", "rt", "rt-multi-thread", "macros", "signal"] }
+proptest = "1.12"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[lints]
+workspace = true

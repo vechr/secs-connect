@@ -21,9 +21,9 @@ The `secs1` crate runs all of that and has the same API as `hsms`. `GemHost` run
 
 ```toml
 [dependencies]
-secs1 = { git = "https://github.com/zulfikar4568/secs-connect" }
+secs1 = "0.1"
 # For a local serial port (COM1, /dev/ttyUSB0):
-# secs1 = { git = "…", features = ["serial"] }
+# secs1 = { version = "0.1", features = ["serial"] }
 ```
 
 ## Step 1: choose how to reach the line
@@ -121,7 +121,7 @@ The [SECS-I reference](../reference/secs1.md) explains every byte.
 line you opened. Everything of Tutorials 4 and 5 then works unchanged:
 
 ```rust
-use gem::{EventLink, GemConfig, GemEvent, GemHost, Id, ReportDefinition, TransportEvent};
+use secs_gem::{EventLink, GemConfig, GemEvent, GemHost, Id, ReportDefinition, TransportEvent};
 use secs1::{Config, Event, Link, Secs1};
 use secs2::{Item, Message};
 
@@ -188,9 +188,9 @@ With a terminal server it is one line:
 
 ```rust,no_run
 # #[tokio::main]
-# async fn main() -> Result<(), gem::Error> {
+# async fn main() -> Result<(), secs_gem::Error> {
 let link = secs1::Link::TcpClient { remote: "192.168.0.20:4001".parse().unwrap() };
-let (host, events) = gem::GemHost::start(secs1::Config::host(link, 0), gem::GemConfig::default()).await?;
+let (host, events) = secs_gem::GemHost::start(secs1::Config::host(link, 0), secs_gem::GemConfig::default()).await?;
 # drop((host, events));
 # Ok(())
 # }
@@ -203,7 +203,7 @@ Differences to expect from a SECS-I tool:
 - Some old tools have no S1F13 at all: set `GemConfig::establish = Establish::S1f1`.
 - Some refuse stream 2 messages longer than one block unless asked first: set
   `GemConfig::multi_block_inquire = true` (S2F39 before long S2F33/S2F35/S2F45/S2F49).
-- Errors come as `gem::Error::Secs1(..)`; `SendFailed` means the tool did not accept a block
+- Errors come as `secs_gem::Error::Secs1(..)`; `SendFailed` means the tool did not accept a block
   after the retries.
 
 ## Step 4: tune the line

@@ -10,7 +10,7 @@
 
 ```bash
 rustup update                       # Rust 1.85 or newer
-git clone https://github.com/zulfikar4568/secs-connect
+git clone https://github.com/vechr/secs-connect
 cd secs-connect
 cargo test                          # builds everything and runs the tests, about 30 s
 ```
@@ -22,14 +22,14 @@ cargo test                          # builds everything and runs the tests, abou
 Open a first terminal in the repository and start a simulated reflow oven:
 
 ```bash
-cargo run -p testkit --example equipment
+cargo run -p secs-testkit --example equipment
 ```
 
 ```text
 simulated tool listening on 127.0.0.1:5000; Ctrl-C to stop
 ```
 
-This is `testkit`'s simulated equipment: an HSMS-SS server with a GEM model behind it. It
+This is `secs-testkit`'s simulated equipment: an HSMS-SS server with a GEM model behind it. It
 has the variables, events and alarm of a small oven:
 
 | Kind | ID | Name | Value |
@@ -103,7 +103,7 @@ probe with Ctrl-C.
 ## Step 4: run a GEM host
 
 ```bash
-cargo run -p gem --example gem_host -- 127.0.0.1:5000 \
+cargo run -p secs-gem --example gem_host -- 127.0.0.1:5000 \
     --report 100:3001,1001 --link 5001:100 --alarms --control 1099
 ```
 
@@ -149,7 +149,7 @@ This is the whole idea of GEM:
    S6F11 *event report*, which the host acknowledges with S6F12. The host never polls.
 3. Alarms work the same way: enabled once (S5F3), then pushed (S5F1, acknowledged with S5F2).
 
-The `gem` crate did all of that: the connection, the Select, S1F13, the five configuration
+The `secs-gem` crate did all of that: the connection, the Select, S1F13, the five configuration
 steps, the acknowledgements, and decoding S6F11 so each value is named by its VID. If you
 stop the simulated tool and start it again, the host reconnects and redoes the
 initialization by itself.

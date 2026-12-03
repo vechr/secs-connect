@@ -78,7 +78,7 @@ are the tool's own list of every ID you can use, with the formats it sends them 
 With the IDs from the probe:
 
 ```bash
-cargo run -p gem --example gem_host -- 192.168.0.10:5000 --device 0 \
+cargo run -p secs-gem --example gem_host -- 192.168.0.10:5000 --device 0 \
     --report 100:3001,1001 --link 5001:100 --alarms --control 1099
 ```
 
@@ -94,7 +94,7 @@ typical result:
 ```rust
 use std::time::Duration;
 
-use gem::{EventLink, GemConfig, Id, IdFormat, IdFormats, InitSteps, ReportDefinition};
+use secs_gem::{EventLink, GemConfig, Id, IdFormat, IdFormats, InitSteps, ReportDefinition};
 
 let config = GemConfig {
     // The formats the tool's manual gives for each ID kind.
@@ -133,6 +133,6 @@ transport.timeouts.linktest = Some(Duration::from_secs(60));     // notice a dea
 assert!(transport.validate().is_ok());
 ```
 
-Test this configuration against a `testkit` description of the same tool
+Test this configuration against a `secs-testkit` description of the same tool
 ([Tutorial 6](../tutorial/06-testing-your-host.md)) before running it against production
 equipment, then follow [Go to production](production.md).

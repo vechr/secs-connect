@@ -1,7 +1,7 @@
 # Tutorial 3: talking HSMS with `hsms`
 
 **Goal**: connect to a tool over HSMS-SS, send requests, receive what the tool sends, and
-answer it, by hand. This is what `gem` automates in the next tutorial.
+answer it, by hand. This is what `secs-gem` automates in the next tutorial.
 **You need**: [Tutorial 2](02-messages.md).
 **Time**: 30 minutes.
 
@@ -13,18 +13,18 @@ form, the one equipment uses. One TCP connection, a 10-byte header per message, 
 closes it. The `hsms` crate runs all of that in the background; you send and receive
 messages.
 
-Every example below runs against a simulated tool that `testkit` starts inside the program,
+Every example below runs against a simulated tool that `secs-testkit` starts inside the program,
 so you can paste it into a `#[tokio::test]` or a `main` and run it. With a real tool, only the
 address changes.
 
 ```toml
 [dependencies]
-hsms = { git = "https://github.com/zulfikar4568/secs-connect" }
-secs2 = { git = "https://github.com/zulfikar4568/secs-connect" }
+hsms = "0.1"
+secs2 = "0.1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 
 [dev-dependencies]
-testkit = { git = "https://github.com/zulfikar4568/secs-connect" }
+secs-testkit = "0.1"
 ```
 
 ## Step 1: connect
@@ -34,7 +34,7 @@ The equipment usually listens; the host connects (**active** mode):
 ```rust
 use hsms::{Config, Event, Hsms};
 use secs2::Item;
-use testkit::Equipment;
+use secs_testkit::Equipment;
 
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -76,7 +76,7 @@ by default) and returns it:
 ```rust
 use hsms::{Config, Hsms};
 use secs2::{Item, Message};
-use testkit::Equipment;
+use secs_testkit::Equipment;
 
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -121,7 +121,7 @@ one with the W-bit set, within the tool's T3:
 ```rust
 use hsms::{Config, Event, Hsms};
 use secs2::{Item, Message};
-use testkit::{Delivery, Equipment};
+use secs_testkit::{Delivery, Equipment};
 
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -181,7 +181,7 @@ use std::time::Duration;
 
 use hsms::{Config, Error, Hsms, S9Error};
 use secs2::Message;
-use testkit::{Equipment, Response};
+use secs_testkit::{Equipment, Response};
 
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -246,7 +246,7 @@ noticed even when the tool is silent. The timers and every state transition are 
 - What the tool sends arrives on `events`, and must be answered with `reply` or `abort`.
 - Errors say exactly what happened: timeout, refusal, rejection, lost link.
 - Configuring GEM by hand (S1F13, S2F33, S2F35, S2F37, S6F12…) works, but is a lot of
-  bookkeeping. That bookkeeping is what `gem` does.
+  bookkeeping. That bookkeeping is what `secs-gem` does.
 
 ## Next
 

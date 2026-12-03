@@ -1,4 +1,4 @@
-# Tutorial 6: testing your host with `testkit`
+# Tutorial 6: testing your host with `secs-testkit`
 
 **Goal**: automated tests for a host: that it sets the tool up right, handles what the tool
 sends, and survives what real tools do wrong.
@@ -7,14 +7,14 @@ sends, and survives what real tools do wrong.
 
 [← Requests and commands](05-requests-and-commands.md) · [Next: SECS-I tools →](07-secs1-tools.md)
 
-The tool is rarely available while you write code, and it never fails on demand. `testkit`
+The tool is rarely available while you write code, and it never fails on demand. `secs-testkit`
 puts a simulated tool inside the test: a real HSMS-SS server on a local port, with a GEM
 model that answers like equipment does, records what the host did, and produces faults when
 asked. Your host connects to it exactly as it would to the real tool.
 
 ```toml
 [dev-dependencies]
-testkit = { git = "https://github.com/zulfikar4568/secs-connect" }
+secs-testkit = "0.1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 ```
 
@@ -30,7 +30,7 @@ commands your host uses. Keep it in one helper so every test shares it:
 use std::time::Duration;
 
 use secs2::Item;
-use testkit::{Equipment, EquipmentBuilder};
+use secs_testkit::{Equipment, EquipmentBuilder};
 
 /// The tool, as its GEM manual describes it.
 fn tool() -> EquipmentBuilder {
@@ -56,9 +56,9 @@ The builder validates itself: an event naming a variable that does not exist is 
 Arrange, act, assert, with the tool on one side and your host on the other:
 
 ```rust
-use gem::{EventLink, GemConfig, GemEvent, GemEvents, GemHost, Id, ReportDefinition};
+use secs_gem::{EventLink, GemConfig, GemEvent, GemEvents, GemHost, Id, ReportDefinition};
 use secs2::Item;
-use testkit::{Delivery, Equipment};
+use secs_testkit::{Delivery, Equipment};
 
 /// Your host's configuration, as your application builds it.
 fn host_config() -> GemConfig {
@@ -97,8 +97,8 @@ async fn a_started_lot_reaches_the_host() -> Result<(), Box<dyn std::error::Erro
 
     // The host configured the tool as intended.
     let state = tool.state();
-    assert_eq!(state.reports[&testkit::Id::from(100u32)].len(), 2);
-    assert!(state.enabled_events.contains(&testkit::Id::from(5001u32)));
+    assert_eq!(state.reports[&secs_testkit::Id::from(100u32)].len(), 2);
+    assert!(state.enabled_events.contains(&secs_testkit::Id::from(5001u32)));
 
     // Act: on the tool, a lot starts.
     tool.set_value(3001u32, Item::ascii("LOT-42"))?;
@@ -134,9 +134,9 @@ Without a script the tool answers from its GEM model. A script changes one answe
 answer to a kind of message:
 
 ```rust
-use gem::{GemConfig, GemHost, Id};
+use secs_gem::{GemConfig, GemHost, Id};
 use secs2::Item;
-use testkit::{Equipment, Response};
+use secs_testkit::{Equipment, Response};
 
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -173,9 +173,9 @@ A host that only ever saw a well-behaved tool is untested. One test per fault:
 ```rust
 use std::time::Duration;
 
-use gem::{Error, GemConfig, GemEvent, GemHost, Id};
+use secs_gem::{Error, GemConfig, GemEvent, GemHost, Id};
 use secs2::Item;
-use testkit::{ControlState, Equipment, Response};
+use secs_testkit::{ControlState, Equipment, Response};
 
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -246,9 +246,9 @@ The faults available:
 Everything a tool sends on its own has a method, each returning the host's acknowledgement:
 
 ```rust
-use gem::{GemConfig, GemEvent, GemHost};
+use secs_gem::{GemConfig, GemEvent, GemHost};
 use secs2::Item;
-use testkit::{Delivery, Equipment};
+use secs_testkit::{Delivery, Equipment};
 
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -297,7 +297,7 @@ assert_eq!(tool.trigger(5002u32).await?, Delivery::NotEnabled);
 
 Every message the simulated tool understands, with its request, reply and codes, is listed
 in the [testkit messages reference](../reference/testkit-messages.md). How the simulator is
-built is in [Internals: `testkit`](../internals/testkit.md).
+built is in [Internals: `secs-testkit`](../internals/testkit.md).
 
 ## Next
 

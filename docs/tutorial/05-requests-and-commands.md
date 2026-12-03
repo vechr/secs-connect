@@ -16,7 +16,7 @@ All examples run against this simulated oven:
 
 ```rust
 use secs2::Item;
-use testkit::{Equipment, EquipmentBuilder};
+use secs_testkit::{Equipment, EquipmentBuilder};
 
 /// The oven of Tutorial 1, as a builder.
 fn oven() -> EquipmentBuilder {
@@ -38,9 +38,9 @@ fn oven() -> EquipmentBuilder {
 ## Step 1: read values and names (stream 1)
 
 ```rust
-use gem::{GemConfig, GemHost, Id};
+use secs_gem::{GemConfig, GemHost, Id};
 # use secs2::Item;
-# use testkit::Equipment;
+# use secs_testkit::Equipment;
 
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -77,7 +77,7 @@ for ev in host.event_names(&[]).await? {
 
 // The control state (needs control_state_svid in the config, or pass the SVID).
 let state = host.control_state(Some(&Id::from(1099u32))).await?;
-assert_eq!(state, gem::ControlState::OnlineRemote);
+assert_eq!(state, secs_gem::ControlState::OnlineRemote);
 # host.close().await;
 # Ok(())
 # }
@@ -89,9 +89,9 @@ Equipment constants (ECIDs) are the tool's settings. Changing one is all or noth
 answer is an acknowledge code, not an error:
 
 ```rust
-use gem::{AckKind, GemConfig, GemHost, Id};
+use secs_gem::{AckKind, GemConfig, GemHost, Id};
 use secs2::Item;
-# use testkit::Equipment;
+# use secs_testkit::Equipment;
 
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -137,9 +137,9 @@ Remote commands make the tool act: start, stop, select a recipe. They work only 
 tool is on-line/**remote**:
 
 ```rust
-use gem::{GemConfig, GemHost};
+use secs_gem::{GemConfig, GemHost};
 use secs2::Item;
-use testkit::{ControlState, Equipment};
+use secs_testkit::{ControlState, Equipment};
 
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -195,10 +195,10 @@ with its CPACK (1 no such name, 2 illegal value, 3 illegal format).
 ## Step 4: recipes (process programs, stream 7)
 
 ```rust
-use gem::messages::s7::ProcessProgram;
-use gem::{GemConfig, GemHost};
+use secs_gem::messages::s7::ProcessProgram;
+use secs_gem::{GemConfig, GemHost};
 use secs2::Item;
-# use testkit::Equipment;
+# use secs_testkit::Equipment;
 
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -237,9 +237,9 @@ Every request in this tutorial is a typed wrapper around one message. For a mess
 a wrapper (a vendor-specific stream, or one this library does not model), send it raw:
 
 ```rust
-use gem::{GemConfig, GemHost};
+use secs_gem::{GemConfig, GemHost};
 use secs2::Message;
-# use testkit::Equipment;
+# use secs_testkit::Equipment;
 
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -257,7 +257,7 @@ assert_eq!(tool.state().terminal[0].1, ["Lot LOT-0042 on hold"]);
 # }
 ```
 
-The builders and parsers themselves are public in `gem::messages::{s1, s2, s5, s6, s7, s9,
+The builders and parsers themselves are public in `secs_gem::messages::{s1, s2, s5, s6, s7, s9,
 s10}`, for applications that drive `hsms` directly but want typed messages.
 
 ## Step 6: errors
@@ -265,8 +265,8 @@ s10}`, for applications that drive `hsms` directly but want typed messages.
 ```rust
 use std::time::Duration;
 
-use gem::{Error, GemConfig, GemHost, Id};
-use testkit::{Equipment, Response};
+use secs_gem::{Error, GemConfig, GemHost, Id};
+use secs_testkit::{Equipment, Response};
 
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {

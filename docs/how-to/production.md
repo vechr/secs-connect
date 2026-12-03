@@ -17,7 +17,7 @@ and send it on a channel to a task that stores or forwards it (database, MQTT, a
 ```rust
 use std::time::Duration;
 
-use gem::{EventLink, GemConfig, GemEvent, GemHost, Id, ReportDefinition};
+use secs_gem::{EventLink, GemConfig, GemEvent, GemHost, Id, ReportDefinition};
 use secs2::Item;
 use tokio::sync::mpsc;
 
@@ -30,7 +30,7 @@ enum ToolRecord {
 }
 
 /// One task per tool: reads its events, sends records on.
-async fn run_tool(name: String, host: GemHost, mut events: gem::GemEvents, out: mpsc::Sender<ToolRecord>) {
+async fn run_tool(name: String, host: GemHost, mut events: secs_gem::GemEvents, out: mpsc::Sender<ToolRecord>) {
     while let Some(event) = events.recv().await {
         let record = match event {
             GemEvent::Collection(e) if e.ceid == Id::from(5001u32) => ToolRecord::LotStarted {
@@ -55,7 +55,7 @@ async fn run_tool(name: String, host: GemHost, mut events: gem::GemEvents, out: 
 
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
-# let tool = testkit::Equipment::builder()
+# let tool = secs_testkit::Equipment::builder()
 #     .status_variable(1001u32, "Temp", "C", Item::f4(245.0))
 #     .data_variable(3001u32, "LotId", "", Item::ascii("LOT-7"))
 #     .collection_event(5001u32, "LotStarted", [3001u32, 1001])
@@ -105,7 +105,7 @@ their reasons.
 | `unhandled` | `Abort` (default) | a tool waiting for an answer to a message you ignore would time out |
 
 Keep the configuration in a file per tool (address, device ID, IDs, reports and links) and
-build the `GemConfig` from it; tests can then load the same file against a `testkit`
+build the `GemConfig` from it; tests can then load the same file against a `secs-testkit`
 description of the tool.
 
 ## Restarts are safe
@@ -122,14 +122,14 @@ The crates log with `tracing`. Install any subscriber in `main`:
 ```rust,no_run
 tracing_subscriber::fmt()
     .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| "gem=info,hsms=info,secs1=info".into()))
+        .unwrap_or_else(|_| "secs_gem=info,hsms=info,secs1=info".into()))
     .init();
 ```
 
 | Filter | Shows |
 | ------ | ----- |
-| `gem=info` | communication state, initialization outcome |
-| `gem=debug` | every initialization step, retries |
+| `secs_gem=info` | communication state, initialization outcome |
+| `secs_gem=debug` | every initialization step, retries |
 | `hsms=debug` / `secs1=debug` | connection state changes, refused and discarded messages |
 | `hsms=trace` / `secs1=trace` | every frame or block, with its header |
 
@@ -145,7 +145,7 @@ closes it too, without waiting. On SIGTERM or Ctrl-C, close every host before ex
 ## Checklist
 
 - [ ] One host per tool; no other host connected to the same tool.
-- [ ] ID formats, reports and links taken from the GEM manual and tested against `testkit`.
+- [ ] ID formats, reports and links taken from the GEM manual and tested against `secs-testkit`.
 - [ ] The probe and the example host run cleanly against the real tool
   ([Connect a real tool](connect-a-real-tool.md)).
 - [ ] Every `Initialized` report with a failed step is logged and alerted on.

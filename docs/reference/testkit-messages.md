@@ -1,6 +1,6 @@
 # testkit: supported messages
 
-Every SECS-II message the simulated equipment of [`testkit`](../../crates/testkit) understands,
+Every SECS-II message the simulated equipment of [`secs-testkit`](../../crates/secs-testkit) understands,
 with the request, the reply, and what the GEM model does. This is the built-in behaviour
 (`Response::Default`); any message can be answered differently with `Equipment::once` or
 `EquipmentBuilder::on`.
@@ -133,7 +133,7 @@ needs them:
 
 ```rust
 use secs2::Item;
-use testkit::{Equipment, Response};
+use secs_testkit::{Equipment, Response};
 
 let builder = Equipment::builder()
     // S1F5 formatted status: SFCD 1 answered with a fixed list.
@@ -150,11 +150,11 @@ let builder = Equipment::builder()
 | A scripted response (`once`, `on`) | used instead of the model; `Response::Default` falls back to it |
 
 The HSMS behaviour (select, linktest, separate, reject reasons, timers) is in the
-[`testkit` README](../../crates/testkit/README.md#hsms).
+[`secs-testkit` README](../../crates/secs-testkit/README.md#hsms).
 
 ## Conformance to the E5 definitions
 
-`crates/testkit/tests/conformance.rs` checks this list against a SEMI E5 message definition
+`crates/secs-testkit/tests/conformance.rs` checks this list against a SEMI E5 message definition
 file, `references/default_E005-00-1000.xsc` (third-party, not in the repository; the test
 passes with a note without it). It reads each definition as a template (list nesting, element
 counts, and the formats `A`, `B`, `Boolean`, `U1`; `V` stands for any format) and requires:
@@ -163,7 +163,7 @@ counts, and the formats `A`, `B`, `Boolean`, `U1`; `V` stands for any format) an
   full as it gets (names that exist, objections with their details);
 - every message the equipment sends of its own (S6F1, S6F11, S6F13, S5F1, S10F1, S2F17) to
   fit its definition;
-- every request the `gem` host builds (streams 1, 2, 5, 6, 7, 10) to fit its definition.
+- every request the `secs-gem` host builds (streams 1, 2, 5, 6, 7, 10) to fit its definition.
 
 All do, except where the file contradicts E5 itself; there the simulator and the host follow
 E5 (and the EQS manual):

@@ -5,12 +5,16 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-publish.workspace = true
+license.workspace = true
+homepage.workspace = true
+readme = "README.md"
+# Tests, fixtures and benches stay in the repository; the package is the library.
+include = ["src/**/*", "examples/**/*", "README.md", "Cargo.toml"]
 keywords = ["secs", "gem", "hsms", "semi", "semiconductor"]
 categories = ["network-programming", "asynchronous"]
 
 [dependencies]
-secs2 = { path = "../secs2" }
+secs2.workspace = true
 tokio = { version = "1.54", features = ["net", "io-util", "time", "sync", "rt", "macros"] }
 tracing = "0.1.44"
 

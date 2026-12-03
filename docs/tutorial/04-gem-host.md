@@ -1,4 +1,4 @@
-# Tutorial 4: a GEM host with `gem`
+# Tutorial 4: a GEM host with `secs-gem`
 
 **Goal**: a host that initializes a tool and receives its events and alarms, with GEM done
 for you.
@@ -13,9 +13,9 @@ reconnection, and hands you decoded events.
 
 ```toml
 [dependencies]
-gem = { git = "https://github.com/zulfikar4568/secs-connect" }
-hsms = { git = "https://github.com/zulfikar4568/secs-connect" }
-secs2 = { git = "https://github.com/zulfikar4568/secs-connect" }
+secs-gem = "0.1"
+hsms = "0.1"
+secs2 = "0.1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
 ```
 
@@ -35,7 +35,7 @@ A `GemConfig` says what the host should set up on the tool. Here: *when a lot st
 5001), send me the lot ID (3001) and the temperature (1001)*.
 
 ```rust
-use gem::{EventLink, GemConfig, Id, ReportDefinition};
+use secs_gem::{EventLink, GemConfig, Id, ReportDefinition};
 
 let config = GemConfig {
     // Report 100 carries LotId and Temp, in this order.
@@ -56,9 +56,9 @@ wire. `config.ids` says in which formats to *send* them, `U4` by default.
 ## Step 2: start the host and wait for initialization
 
 ```rust
-use gem::{EventLink, GemConfig, GemEvent, GemHost, Id, ReportDefinition};
+use secs_gem::{EventLink, GemConfig, GemEvent, GemHost, Id, ReportDefinition};
 use secs2::Item;
-use testkit::Equipment;
+use secs_testkit::Equipment;
 
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -93,13 +93,13 @@ for step in &report.steps {
     println!("{:<28} {:?}", step.step, step.outcome);
 }
 assert!(report.succeeded());
-assert_eq!(report.control_state, Some(gem::ControlState::OnlineRemote));
+assert_eq!(report.control_state, Some(secs_gem::ControlState::OnlineRemote));
 
 // What the host did to the tool, seen from the tool's side.
 let state = tool.state();
 assert!(state.communicating);
-assert_eq!(state.links[&testkit::Id::from(5001u32)], [testkit::Id::from(100u32)]);
-assert!(state.enabled_events.contains(&testkit::Id::from(5001u32)));
+assert_eq!(state.links[&secs_testkit::Id::from(5001u32)], [secs_testkit::Id::from(100u32)]);
+assert!(state.enabled_events.contains(&secs_testkit::Id::from(5001u32)));
 # host.close().await;
 # Ok(())
 # }
@@ -127,9 +127,9 @@ When the lot starts, the tool sends S6F11. The host answers S6F12 **before** you
 event, then gives you a `CollectionEvent` whose values are named by VID:
 
 ```rust
-use gem::{EventLink, GemConfig, GemEvent, GemHost, Id, ReportDefinition};
+use secs_gem::{EventLink, GemConfig, GemEvent, GemHost, Id, ReportDefinition};
 use secs2::Item;
-use testkit::{Delivery, Equipment};
+use secs_testkit::{Delivery, Equipment};
 
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -178,8 +178,8 @@ reports and annotated reports, which carry their VIDs.
 ## Step 4: receive alarms and the rest
 
 ```rust
-use gem::{GemConfig, GemEvent, GemHost};
-use testkit::{Delivery, Equipment};
+use secs_gem::{GemConfig, GemEvent, GemHost};
+use secs_testkit::{Delivery, Equipment};
 
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -227,9 +227,9 @@ the tool time out. The host also answers S1F1, S1F13, S2F17 (its clock) and S6F5
 ## Step 5: survive the tool going away
 
 ```rust
-use gem::{CommState, GemConfig, GemEvent, GemHost};
+use secs_gem::{CommState, GemConfig, GemEvent, GemHost};
 use std::time::Duration;
-use testkit::Equipment;
+use secs_testkit::Equipment;
 
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -259,7 +259,7 @@ fail at once with `NotSelected`; retry them after `wait_communicating()`.
 Put together, a host process for one tool:
 
 ```rust,no_run
-use gem::{EventLink, GemConfig, GemEvent, GemHost, Id, ReportDefinition};
+use secs_gem::{EventLink, GemConfig, GemEvent, GemHost, Id, ReportDefinition};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -309,7 +309,7 @@ of your own instead of writing from inside the loop; see [Go to production](../h
 
 What the host does in detail (state models, what it answers by itself, stream 9) is in
 [GEM behaviour](../concepts/gem-behaviour.md); how it is built is in
-[Internals: `gem`](../internals/gem.md).
+[Internals: `secs-gem`](../internals/gem.md).
 
 ## Next
 

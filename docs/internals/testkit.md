@@ -1,4 +1,4 @@
-# Internals: `testkit`
+# Internals: `secs-testkit`
 
 How the simulated equipment is built. For using it, see [Tutorial 6](../tutorial/06-testing-your-host.md);
 for every message it handles, the [testkit messages reference](../reference/testkit-messages.md).
@@ -95,7 +95,7 @@ sampling.
 
 `tests/conformance.rs` reads a SEMI E5 message definition file (`.xsc`) at run time, turns
 each definition into a structural template, and checks every reply the model gives, every
-message the equipment sends, and every request `gem` builds against it. Three definitions
+message the equipment sends, and every request `secs-gem` builds against it. Three definitions
 in the file contradict E5 itself; those are excused, with the reason printed. See the
 [testkit messages reference](../reference/testkit-messages.md#conformance-to-the-e5-definitions).
 
@@ -106,7 +106,7 @@ in the file contradict E5 itself; those are excused, with the reason printed. Se
 | `tests/model.rs`, `tests/model_more.rs` | every message of the model, request and exact reply, codes and side effects; traces (timing, groups, values sampled when due); spooling |
 | `tests/faults.rs` | every `Response` and builder fault |
 | `tests/link.rs` | the HSMS equipment side: select both ways, linktest, separate, reject reasons, one connection at a time |
-| `tests/gem_host.rs` | the `gem` host against the simulator, end to end |
+| `tests/gem_host.rs` | the `secs-gem` host against the simulator, end to end |
 | `tests/robustness.rs` | arbitrary primaries: every one asking for an answer gets a reply, an abort or an S9; the simulator never stalls |
 | `tests/conformance.rs` | E5 definition-file conformance |
 | `tests/interop.rs` | an independent Python GEM host against the simulator |
