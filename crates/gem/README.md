@@ -96,6 +96,10 @@ is slow to read never makes the equipment's T3 expire:
 | Equipment sends | Host answers | Application gets |
 | --------------- | ------------ | ---------------- |
 | S6F11 event report | S6F12 ACKC6 0 (1 if malformed) | `Collection(CollectionEvent)` with values named by VID |
+| S6F13 annotated event report | S6F14 ACKC6 0 (1 if malformed) | `Collection(CollectionEvent)`, named by the VIDs it carries |
+| S6F1 trace data | S6F2 ACKC6 0 (1 if malformed) | `Trace(TraceData)` — `trid`, `sample`, `time`, `values` |
+| S6F5 multi-block inquire | S6F6 GRANT6 0 | — (the long message follows) |
+| S2F17 date and time request | S2F18 with `GemConfig::clock` | — |
 | S5F1 alarm | S5F2 ACKC5 0 (1 if malformed) | `Alarm(Alarm)` — `is_set()`, `category()`, `alid`, `text` |
 | S10F1 terminal text | S10F2 ACKC10 0 | `Terminal(TerminalText)` |
 | S1F13 | S1F14 COMMACK 0 | `Communicating` |
@@ -105,7 +109,7 @@ is slow to read never makes the equipment's T3 expire:
 
 Replies are only sent when the equipment set the W-bit. Also: `Communicating` /
 `NotCommunicating`, `Initialized`, `Malformed { message, error }`, and
-`Transport(hsms::Event)` for connection events. `GemEvents::recv` returns `None` once the
+`Transport(TransportEvent)` for connection or line events. `GemEvents::recv` returns `None` once the
 host is closed.
 
 **Event report decoding.** S6F11 carries values only. The host remembers the reports it
@@ -120,12 +124,40 @@ Each is one `async` call that sends the primary, waits for the reply and parses 
 | Stream | Calls |
 | ------ | ----- |
 | 1 | `are_you_there`, `establish_communications`, `request_online`, `request_offline`, `status_values`, `status_variable_names`, `data_variable_names`, `event_names`, `control_state` |
-| 2 | `equipment_constants`, `set_equipment_constants`, `equipment_constant_names`, `date_time`, `set_date_time`, `define_reports`, `delete_all_reports`, `link_events`, `enable_events`, `host_command` |
-| 5 | `enable_alarms`, `enable_all_alarms`, `list_alarms` |
-| 6 | `request_event_report` |
+| 2 | `equipment_constants`, `set_equipment_constants`, `equipment_constant_names`, `date_time`, `set_date_time`, `define_reports`, `delete_all_reports`, `link_events`, `enable_events`, `host_command`, `enhanced_host_command` (S2F49), `remote_command` (S2F21), `start_trace` / `stop_trace` (S2F23), `loopback` (S2F25), `multi_block_inquire` (S2F39), `reset_spooling` (S2F43), `define_variable_limits` (S2F45), `variable_limits` (S2F47) |
+| 5 | `enable_alarms`, `enable_all_alarms`, `list_alarms`, `enabled_alarms` (S5F7) |
+| 6 | `request_event_report`, `request_annotated_event_report` (S6F17), `request_report` (S6F19), `request_annotated_report` (S6F21), `request_spooled_data` (S6F23) |
 | 7 | `process_program_inquire`, `send_process_program`, `request_process_program`, `delete_process_programs`, `process_program_list` |
-| 10 | `terminal_display` |
-| any | `send` (raw), `reply` / `abort` (for forwarded primaries), `hsms()` |
+| 10 | `terminal_display`, `terminal_display_lines` (S10F5) |
+| any | `send` (raw), `reply` / `abort` (for forwarded primaries), `hsms()` / `secs1()` |
+
+A trace reports status variables on a timer, without an event:
+
+```rust,no_run
+# async fn run(host: gem::GemHost, mut events: gem::GemEvents) -> Result<(), gem::Error> {
+use std::time::Duration;
+use gem::messages::s2::TraceRequest;
+
+let trace = TraceRequest {
+    trid: 1u32.into(),
+    period: Duration::from_secs(1),      // DSPER "000001"
+    total_samples: 600,                  // ten minutes
+    group_size: 10,                      // one S6F1 every ten samples
+    svids: vec![1001u32.into(), 1002u32.into()],
+};
+let tiaack = host.start_trace(&trace).await?;
+assert!(tiaack.is_ok(), "{tiaack}");
+while let Some(event) = events.recv().await {
+    if let gem::GemEvent::Trace(data) = event {
+        // Ten samples of two SVs: twenty values, sample after sample.
+        for (i, sample) in data.values.chunks(trace.svids.len()).enumerate() {
+            println!("sample {}: {sample:?}", data.sample as usize - data.values.len() / 2 + i + 1);
+        }
+    }
+}
+# Ok(())
+# }
+```
 
 Acknowledge codes come back as `Ack { kind, code }`: `is_ok()` (code 0), `is_accepted()` (also
 ONLACK 2, HCACK 4, ACKC7 6), and `Display` with E5's meaning, e.g.
@@ -206,6 +238,7 @@ Parsers are lenient where equipment legitimately differ (ID width, `B` or `U1` c
 | `Format { message, detail }` | the reply's structure is not E5's |
 | `IdFormat { id, format }` | an ID does not fit its configured format |
 | `NotConfigured(what)` | e.g. `control_state(None)` without `control_state_svid` |
+| `NotGranted(grant)` | with `multi_block_inquire`: the equipment did not grant a long stream 2 message (S2F40), which was not sent |
 
 ## Trying it
 
@@ -227,6 +260,7 @@ that address instead.
 | `tests/equipment_messages.rs` | S6F11 acknowledged and named (narrower ID widths too), 50 reports acknowledged while the application reads nothing, no reply without W-bit, malformed reports/alarms, alarms, terminal text, S1F1, Abort vs Forward, S9 failing the named request at once, transport events, the stream ending, drop closes |
 | `tests/requests.rs` | every request: the exact message sent and the reply parsed; abort, wrong shape, T3, ID misfit, after close |
 | `tests/properties.rs` | every parser on arbitrary bodies never panics; IDs round-trip and misfit exactly per format; builders accept exactly the IDs that fit; decoding keeps every value |
+| `tests/more_messages.rs` | traces (S2F23, S6F1 acknowledged and passed on), annotated reports (S6F13, S6F17), individual reports, enabled alarms, multi-line terminal text, spooling (S2F43, S6F23), S2F21, S2F49 with nested values, variable limits, loopback, S6F5 granted, S2F17 answered with the host clock, S2F39 before long messages only when configured and nothing sent when not granted |
 | `tests/secs1.rs` | the host over SECS-I, against a `secs1` line in the equipment role: initialization, a three-block S6F11 decoded and acknowledged, alarms, requests, unhandled primaries aborted, line loss, `start` with a `secs1::Config` over TCP/IP |
 | `tests/interop.rs` | against an independent open-source GEM equipment (Python): full initialization accepted, a collection event decoded with the VIDs defined, an alarm, a host command (HCACK 4 and 1), S6F15, S2F29, an unsupported request refused with S9F5 at once |
 

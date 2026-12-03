@@ -51,6 +51,22 @@ pub fn parse_s10f4(m: &Message) -> Result<Ack, Error> {
     ack_reply(m, 10, 4, AckKind::Ackc10)
 }
 
+/// S10F5 W: show several lines on the equipment's terminal `tid`.
+pub fn s10f5(tid: u8, lines: &[&str]) -> Message {
+    let lines = lines.iter().map(|l| Item::ascii(*l)).collect();
+    message(
+        10,
+        5,
+        true,
+        Some(Item::list([Item::binary_byte(tid), Item::List(lines)])),
+    )
+}
+
+/// S10F6: ACKC10.
+pub fn parse_s10f6(m: &Message) -> Result<Ack, Error> {
+    ack_reply(m, 10, 6, AckKind::Ackc10)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -76,5 +92,14 @@ mod tests {
             parse_s10f4(&sml("S10F4 <B 2>")).unwrap().meaning(),
             "terminal not available"
         );
+    }
+
+    #[test]
+    fn multi_line() {
+        assert_eq!(
+            s10f5(1, &["a", "b"]).to_string(),
+            r#"S10F5 W <L [2] <B 0x01> <L [2] <A "a"> <A "b">>> ."#
+        );
+        assert_eq!(parse_s10f6(&sml("S10F6 <B 0>")).unwrap().code, 0);
     }
 }

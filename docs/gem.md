@@ -46,18 +46,34 @@ The SVID differs per tool; set `control_state_svid` from its GEM manual.
 | S1F23 W | H→E | `<L CEID…>` | S1F24 `<L <L [3] CEID CENAME <L VID…>>…>` |
 | S2F13 W | H→E | `<L ECID…>` | S2F14 `<L ECV…>` |
 | S2F15 W | H→E | `<L <L [2] ECID ECV>…>` | S2F16 EAC |
-| S2F17 W | H→E | — | S2F18 TIME |
+| S2F17 W | both | — | S2F18 TIME; the host answers with `GemConfig::clock` |
+| S2F21 W | H→E | RCMD | S2F22 CMDA |
+| S2F23 W | H→E | `<L [5] TRID DSPER TOTSMP REPGSZ <L SVID…>>`; DSPER `hhmmss` or `hhmmsscc`; TOTSMP 0 stops | S2F24 TIAACK |
+| S2F25 W | H→E | ABS (bytes) | S2F26 ABS (the same bytes) |
 | S2F29 W | H→E | `<L ECID…>` | S2F30 `<L <L [6] ECID ECNAME ECMIN ECMAX ECDEF UNITS>…>` |
 | S2F31 W | H→E | TIME | S2F32 TIACK |
 | S2F33 W | H→E | `<L [2] DATAID <L <L [2] RPTID <L VID…>>…>>`; empty list: delete all | S2F34 DRACK |
 | S2F35 W | H→E | `<L [2] DATAID <L <L [2] CEID <L RPTID…>>…>>`; empty RPTIDs: unlink | S2F36 LRACK |
 | S2F37 W | H→E | `<L [2] CEED <L CEID…>>`; empty: all events | S2F38 ERACK |
+| S2F39 W | H→E | `<L [2] DATAID DATALENGTH>` | S2F40 GRANT |
 | S2F41 W | H→E | `<L [2] RCMD <L <L [2] CPNAME CPVAL>…>>` | S2F42 `<L [2] HCACK <L <L [2] CPNAME CPACK>…>>` |
+| S2F43 W | H→E | `<L <L [2] STRID <L FCNID…>>…>`; empty: spool nothing | S2F44 `<L [2] RSPACK <L <L [3] STRID STRACK <L FCNID…>>…>>` |
+| S2F45 W | H→E | `<L [2] DATAID <L <L [2] VID <L <L [2] LIMITID <L [0 or 2] UPPERDB LOWERDB>>…>>…>>` | S2F46 `<L [2] VLAACK <L <L [3] VID LVACK <L [0 or 2] LIMITID LIMITACK>>…>>` |
+| S2F47 W | H→E | `<L VID…>` | S2F48 `<L <L [2] VID <L [0 or 4] UNITS LIMITMIN LIMITMAX <L <L [3] LIMITID UPPERDB LOWERDB>…>>>…>` |
+| S2F49 W | H→E | `<L [4] DATAID OBJSPEC RCMD <L <L [2] CPNAME CPVAL>…>>` | S2F50 (as S2F42) |
 | S5F1 [W] | E→H | `<L [3] ALCD ALID ALTX>` | S5F2 ACKC5 |
 | S5F3 W | H→E | `<L [2] ALED ALID>`; zero-length ALID: all alarms | S5F4 ACKC5 |
 | S5F5 W | H→E | ALID vector; zero-length: all | S5F6 `<L <L [3] ALCD ALID ALTX>…>` |
+| S5F7 W | H→E | — | S5F8 (as S5F6): the enabled alarms |
+| S6F1 [W] | E→H | `<L [4] TRID SMPLN STIME <L SV…>>` | S6F2 ACKC6 |
+| S6F5 W | E→H | `<L [2] DATAID DATALENGTH>` | S6F6 GRANT6; the host always grants |
 | S6F11 [W] | E→H | `<L [3] DATAID CEID <L <L [2] RPTID <L V…>>…>>` | S6F12 ACKC6 |
+| S6F13 [W] | E→H | `<L [3] DATAID CEID <L <L [2] RPTID <L <L [2] VID V>…>>…>>` | S6F14 ACKC6 |
 | S6F15 W | H→E | CEID | S6F16 (as S6F11) |
+| S6F17 W | H→E | CEID | S6F18 (as S6F13) |
+| S6F19 W | H→E | RPTID | S6F20 `<L V…>` |
+| S6F21 W | H→E | RPTID | S6F22 `<L <L [2] VID V>…>` |
+| S6F23 W | H→E | RSDC: 0 send the spooled data, 1 purge it | S6F24 RSDA |
 | S7F1 W | H→E | `<L [2] PPID LENGTH>` | S7F2 PPGNT |
 | S7F3 W | H→E | `<L [2] PPID PPBODY>` | S7F4 ACKC7 |
 | S7F5 W | H→E | PPID | S7F6 `<L [2] PPID PPBODY>`, or `<L [0]>` if denied |
@@ -66,6 +82,12 @@ The SVID differs per tool; set `control_state_svid` from its GEM manual.
 | S9Fx | E→H | MHEAD (10 bytes) / SHEAD; S9F13 `<L [2] MEXP EDID>` | — |
 | S10F1 [W] | E→H | `<L [2] TID TEXT>` | S10F2 ACKC10 |
 | S10F3 W | H→E | `<L [2] TID TEXT>` | S10F4 ACKC10 |
+| S10F5 W | H→E | `<L [2] TID <L TEXT…>>` | S10F6 ACKC10 |
+
+TOTSMP, REPGSZ and DATALENGTH are sent as `U4`; STRID, FCNID and RSDC as `U1`; LIMITID as
+`B`. TRID follows `IdFormats::trid`. With `GemConfig::multi_block_inquire`, S2F15, S2F33,
+S2F35, S2F45 and S2F49 longer than one SECS-I block (244 bytes) are preceded by S2F39 and
+sent only on GRANT 0; otherwise the call fails with `Error::NotGranted`.
 
 ALCD: bit 8 set = alarm set; bits 1–7 the category (1 personal safety, 2 equipment safety,
 3 parameter control warning, 4 parameter control error, 5 irrecoverable error, 6 equipment

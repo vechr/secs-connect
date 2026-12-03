@@ -80,8 +80,13 @@ pub struct GemConfig {
     /// The SVID of the equipment's ControlState variable, to read it at initialization and
     /// with [`GemHost::control_state`](crate::GemHost::control_state). Default none.
     pub control_state_svid: Option<Id>,
-    /// The time sent with S2F31. Default UTC in the 16-character format.
+    /// The time sent with S2F31, and in S2F18 when the equipment asks for the host's time
+    /// (S2F17). Default UTC in the 16-character format.
     pub clock: Clock,
+    /// Ask before sending a stream 2 message longer than one SECS-I block (244 bytes):
+    /// S2F39 multi-block inquire before S2F15, S2F33, S2F35, S2F45 and S2F49, and send only
+    /// on GRANT 0. For equipment that requires it, as E5 allows. Default off.
+    pub multi_block_inquire: bool,
 }
 
 impl Default for GemConfig {
@@ -96,6 +101,7 @@ impl Default for GemConfig {
             unhandled: Unhandled::Abort,
             control_state_svid: None,
             clock: Arc::new(|| utc_now(TimeFormat::Long)),
+            multi_block_inquire: false,
         }
     }
 }
@@ -111,6 +117,7 @@ impl fmt::Debug for GemConfig {
             .field("establish_retry", &self.establish_retry)
             .field("unhandled", &self.unhandled)
             .field("control_state_svid", &self.control_state_svid)
+            .field("multi_block_inquire", &self.multi_block_inquire)
             .finish_non_exhaustive()
     }
 }

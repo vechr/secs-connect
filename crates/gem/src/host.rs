@@ -22,8 +22,12 @@ use crate::ack::Ack;
 use crate::config::{GemConfig, Unhandled};
 use crate::id::Id;
 use crate::messages::s1::{EventName, OnlineData, VariableName};
-use crate::messages::s2::{ConstantName, HostCommandReply};
+use crate::messages::s2::{
+    ConstantName, HostCommandReply, LimitAttributes, SpoolResetReply, TraceRequest, VariableLimits,
+    VariableLimitsReply,
+};
 use crate::messages::s5::Alarm;
+use crate::messages::s6::TraceData;
 use crate::messages::s7::ProcessProgram;
 use crate::messages::s9::S9Message;
 use crate::messages::s10::TerminalText;
@@ -44,10 +48,13 @@ pub enum GemEvent {
     NotCommunicating,
     /// The initialization sequence finished, with the outcome of each step.
     Initialized(InitReport),
-    /// An event report, already acknowledged (S6F12), its values named by VID.
+    /// An event report, already acknowledged (S6F12, or S6F14 for an annotated one), its
+    /// values named by VID.
     Collection(CollectionEvent),
     /// An alarm set or cleared, already acknowledged (S5F2).
     Alarm(Alarm),
+    /// Trace data (S6F1), already acknowledged (S6F2).
+    Trace(TraceData),
     /// Text from the equipment's terminal, already acknowledged (S10F2).
     Terminal(TerminalText),
     /// A stream 9 error: the equipment could not handle something the host sent. A
@@ -361,6 +368,22 @@ impl GemHost {
         self.send(message).await?.ok_or(Error::Aborted { stream })
     }
 
+    /// As [`transact`](GemHost::transact), for the stream 2 messages that may need a
+    /// multi-block inquire first (S2F39), when configured.
+    async fn transact_long(&self, message: Message) -> Result<Message, Error> {
+        if self.shared.config.multi_block_inquire {
+            let length = message.encode_body()?.len();
+            if length > secs1::MAX_BLOCK_DATA {
+                let length = u32::try_from(length).unwrap_or(u32::MAX);
+                let grant = self.multi_block_inquire(length).await?;
+                if !grant.is_ok() {
+                    return Err(Error::NotGranted(grant));
+                }
+            }
+        }
+        self.transact(message).await
+    }
+
     // ---- Stream 1 -----------------------------------------------------------------------
 
     /// S1F1/S1F2: are you there; MDLN and SOFTREV.
@@ -464,7 +487,7 @@ impl GemHost {
     pub async fn set_equipment_constants(&self, values: &[(Id, Item)]) -> Result<Ack, Error> {
         s2::parse_s2f16(
             &self
-                .transact(s2::s2f15(values, &self.shared.config.ids)?)
+                .transact_long(s2::s2f15(values, &self.shared.config.ids)?)
                 .await?,
         )
     }
@@ -493,7 +516,7 @@ impl GemHost {
     pub async fn define_reports(&self, reports: &[ReportDefinition]) -> Result<Ack, Error> {
         let config = &self.shared.config;
         let message = s2::s2f33(&config.dataid, reports, &config.ids)?;
-        let ack = s2::parse_s2f34(&self.transact(message).await?)?;
+        let ack = s2::parse_s2f34(&self.transact_long(message).await?)?;
         if ack.is_ok() {
             lock(&self.shared.registry).define(reports);
         }
@@ -516,7 +539,7 @@ impl GemHost {
         let config = &self.shared.config;
         s2::parse_s2f36(
             &self
-                .transact(s2::s2f35(&config.dataid, links, &config.ids)?)
+                .transact_long(s2::s2f35(&config.dataid, links, &config.ids)?)
                 .await?,
         )
     }
@@ -548,6 +571,92 @@ impl GemHost {
         parameters: &[(Item, Item)],
     ) -> Result<HostCommandReply, Error> {
         s2::parse_s2f42(&self.transact(s2::s2f41(rcmd, parameters)).await?)
+    }
+
+    /// S2F49/S2F50: enhanced host command, addressed to `objspec` (empty: the equipment
+    /// itself). Sent with the configured DATAID.
+    pub async fn enhanced_host_command(
+        &self,
+        objspec: &str,
+        rcmd: impl Into<Item>,
+        parameters: &[(Item, Item)],
+    ) -> Result<HostCommandReply, Error> {
+        let config = &self.shared.config;
+        let message = s2::s2f49(&config.dataid, objspec, rcmd, parameters, &config.ids)?;
+        s2::parse_s2f50(&self.transact_long(message).await?)
+    }
+
+    /// S2F21/S2F22: remote command, the older form without parameters.
+    pub async fn remote_command(&self, rcmd: impl Into<Item>) -> Result<Ack, Error> {
+        s2::parse_s2f22(&self.transact(s2::s2f21(rcmd)).await?)
+    }
+
+    /// S2F23/S2F24: start a trace; its samples arrive as [`GemEvent::Trace`].
+    pub async fn start_trace(&self, trace: &TraceRequest) -> Result<Ack, Error> {
+        s2::parse_s2f24(
+            &self
+                .transact(s2::s2f23(trace, &self.shared.config.ids)?)
+                .await?,
+        )
+    }
+
+    /// S2F23/S2F24 with no samples: stop the trace `trid`.
+    pub async fn stop_trace(&self, trid: &Id) -> Result<Ack, Error> {
+        self.start_trace(&TraceRequest {
+            trid: trid.clone(),
+            period: std::time::Duration::ZERO,
+            total_samples: 0,
+            group_size: 1,
+            svids: Vec::new(),
+        })
+        .await
+    }
+
+    /// S2F25/S2F26: loopback diagnostic; returns what the equipment sent back.
+    pub async fn loopback(&self, bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        s2::parse_s2f26(&self.transact(s2::s2f25(bytes)).await?)
+    }
+
+    /// S2F39/S2F40: may the host send a stream 2 message of `length` bytes? Sent with the
+    /// configured DATAID. [`GemConfig::multi_block_inquire`] makes the host ask by itself.
+    pub async fn multi_block_inquire(&self, length: u32) -> Result<Ack, Error> {
+        let config = &self.shared.config;
+        s2::parse_s2f40(
+            &self
+                .transact(s2::s2f39(&config.dataid, length, &config.ids)?)
+                .await?,
+        )
+    }
+
+    /// S2F43/S2F44: reset spooling: spool exactly these streams, each with the functions
+    /// listed (none: all of the stream's). No streams turns spooling off.
+    pub async fn reset_spooling(
+        &self,
+        streams: &[(u8, Vec<u8>)],
+    ) -> Result<SpoolResetReply, Error> {
+        s2::parse_s2f44(&self.transact(s2::s2f43(streams)).await?)
+    }
+
+    /// S2F45/S2F46: define variable limit attributes. Sent with the configured DATAID.
+    pub async fn define_variable_limits(
+        &self,
+        variables: &[VariableLimits],
+    ) -> Result<VariableLimitsReply, Error> {
+        let config = &self.shared.config;
+        let message = s2::s2f45(&config.dataid, variables, &config.ids)?;
+        s2::parse_s2f46(&self.transact_long(message).await?)
+    }
+
+    /// S2F47/S2F48: variable limit attributes; none asks for every variable with limits.
+    pub async fn variable_limits(
+        &self,
+        vids: &[Id],
+    ) -> Result<Vec<(Id, Option<LimitAttributes>)>, Error> {
+        s2::parse_s2f48(
+            &self
+                .transact(s2::s2f47(vids, &self.shared.config.ids)?)
+                .await?,
+        )
     }
 
     // ---- Stream 5 -----------------------------------------------------------------------
@@ -586,6 +695,11 @@ impl GemHost {
         Ok(result)
     }
 
+    /// S5F7/S5F8: the enabled alarms.
+    pub async fn enabled_alarms(&self) -> Result<Vec<Alarm>, Error> {
+        s5::parse_s5f8(&self.transact(s5::s5f7()).await?)
+    }
+
     /// S5F5/S5F6: list alarms; none asks for all.
     pub async fn list_alarms(&self, alids: &[Id]) -> Result<Vec<Alarm>, Error> {
         s5::parse_s5f6(
@@ -604,6 +718,43 @@ impl GemHost {
             .await?;
         let report = s6::parse_s6f16(&reply)?;
         Ok(lock(&self.shared.registry).decode(report))
+    }
+
+    /// S6F17/S6F18: the annotated report of an event: values with their VIDs, whatever
+    /// reports are defined.
+    pub async fn request_annotated_event_report(
+        &self,
+        ceid: &Id,
+    ) -> Result<CollectionEvent, Error> {
+        s6::parse_s6f18(
+            &self
+                .transact(s6::s6f17(ceid, &self.shared.config.ids)?)
+                .await?,
+        )
+    }
+
+    /// S6F19/S6F20: the current values of one report.
+    pub async fn request_report(&self, rptid: &Id) -> Result<Vec<Item>, Error> {
+        s6::parse_s6f20(
+            &self
+                .transact(s6::s6f19(rptid, &self.shared.config.ids)?)
+                .await?,
+        )
+    }
+
+    /// S6F21/S6F22: the current values of one report, with their VIDs.
+    pub async fn request_annotated_report(&self, rptid: &Id) -> Result<Vec<(Id, Item)>, Error> {
+        s6::parse_s6f22(
+            &self
+                .transact(s6::s6f21(rptid, &self.shared.config.ids)?)
+                .await?,
+        )
+    }
+
+    /// S6F23/S6F24: have the spooled messages sent (`purge` false; they arrive as events),
+    /// or thrown away (`purge` true).
+    pub async fn request_spooled_data(&self, purge: bool) -> Result<Ack, Error> {
+        s6::parse_s6f24(&self.transact(s6::s6f23(purge)).await?)
     }
 
     // ---- Stream 7 -----------------------------------------------------------------------
@@ -641,6 +792,11 @@ impl GemHost {
     /// S10F3/S10F4: show a line of text on the equipment's terminal `tid`.
     pub async fn terminal_display(&self, tid: u8, text: &str) -> Result<Ack, Error> {
         s10::parse_s10f4(&self.transact(s10::s10f3(tid, text)).await?)
+    }
+
+    /// S10F5/S10F6: show several lines of text on the equipment's terminal `tid`.
+    pub async fn terminal_display_lines(&self, tid: u8, lines: &[&str]) -> Result<Ack, Error> {
+        s10::parse_s10f6(&self.transact(s10::s10f5(tid, lines)).await?)
     }
 }
 
@@ -712,6 +868,30 @@ async fn handle_primary(host: &Shared, incoming: Incoming) {
                 host.emit(malformed(e));
             }
         },
+        (6, 13) => match s6::parse_s6f13(m) {
+            Ok(event) => {
+                answer(host, &incoming, s6::s6f14(0)).await;
+                host.emit(GemEvent::Collection(event));
+            }
+            Err(e) => {
+                answer(host, &incoming, s6::s6f14(1)).await;
+                host.emit(malformed(e));
+            }
+        },
+        (6, 1) => match s6::parse_s6f1(m) {
+            Ok(trace) => {
+                answer(host, &incoming, s6::s6f2(0)).await;
+                host.emit(GemEvent::Trace(trace));
+            }
+            Err(e) => {
+                answer(host, &incoming, s6::s6f2(1)).await;
+                host.emit(malformed(e));
+            }
+        },
+        // A multi-block message is about to come: always welcome.
+        (6, 5) => answer(host, &incoming, s6::s6f6(0)).await,
+        // The equipment synchronizes its clock with the host's (E30 clock).
+        (2, 17) => answer(host, &incoming, s2::s2f18(&(host.config.clock)())).await,
         (5, 1) => match s5::parse_s5f1(m) {
             Ok(alarm) => {
                 answer(host, &incoming, s5::s5f2(0)).await;

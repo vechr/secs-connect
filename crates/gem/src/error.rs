@@ -45,6 +45,9 @@ pub enum Error {
     },
     /// A call needs a setting that is not configured.
     NotConfigured(&'static str),
+    /// The equipment did not grant the multi-block message (S2F40 GRANT not 0), so it was
+    /// not sent.
+    NotGranted(crate::Ack),
     /// A message body could not be encoded.
     Encode(secs2::EncodeError),
 }
@@ -66,6 +69,7 @@ impl fmt::Display for Error {
             Error::Format { message, detail } => write!(f, "malformed {message}: {detail}"),
             Error::IdFormat { id, format } => write!(f, "ID {id} does not fit format {format}"),
             Error::NotConfigured(what) => write!(f, "not configured: {what}"),
+            Error::NotGranted(grant) => write!(f, "multi-block message not granted: {grant}"),
             Error::Encode(e) => write!(f, "cannot encode the message: {e}"),
         }
     }

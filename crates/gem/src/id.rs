@@ -163,6 +163,8 @@ pub struct IdFormats {
     pub ecid: IdFormat,
     /// ALID (alarm).
     pub alid: IdFormat,
+    /// TRID (trace request).
+    pub trid: IdFormat,
 }
 
 impl IdFormats {
@@ -175,6 +177,7 @@ impl IdFormats {
             vid: format,
             ecid: format,
             alid: format,
+            trid: format,
         }
     }
 }

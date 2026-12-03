@@ -116,6 +116,24 @@ pub(crate) fn ack(m: &Message, item: &Item, kind: AckKind) -> Result<Ack, Error>
         .ok_or_else(|| malformed(m, format!("{} {item} is not a code", kind.name())))
 }
 
+/// A one-byte value: a single `B` byte or a small integer (TID, LIMITID, STRID, …).
+pub(crate) fn byte(m: &Message, item: &Item, what: &str) -> Result<u8, Error> {
+    item.to_u64()
+        .and_then(|v| u8::try_from(v).ok())
+        .ok_or_else(|| malformed(m, format!("{what} {item} is not one byte")))
+}
+
+/// One-byte values: a `B` or `U1` vector, or a list of single values.
+pub(crate) fn bytes(m: &Message, item: &Item, what: &str) -> Result<Vec<u8>, Error> {
+    if let Item::Binary(v) | Item::U1(v) = item {
+        return Ok(v.clone());
+    }
+    list(m, item, what)?
+        .iter()
+        .map(|i| byte(m, i, what))
+        .collect()
+}
+
 /// The acknowledge code that is a reply's whole body.
 pub(crate) fn ack_reply(
     m: &Message,

@@ -144,10 +144,25 @@ fn merge_arrays(items: &[Item]) -> Option<Item> {
 /// S5F6: the alarms.
 pub fn parse_s5f6(m: &Message) -> Result<Vec<Alarm>, Error> {
     expect(m, 5, 6)?;
+    alarm_list(m)
+}
+
+fn alarm_list(m: &Message) -> Result<Vec<Alarm>, Error> {
     list(m, body(m)?, "alarm list")?
         .iter()
         .map(|a| alarm(m, a))
         .collect()
+}
+
+/// S5F7 W: list the enabled alarms.
+pub fn s5f7() -> Message {
+    message(5, 7, true, None)
+}
+
+/// S5F8: the enabled alarms.
+pub fn parse_s5f8(m: &Message) -> Result<Vec<Alarm>, Error> {
+    expect(m, 5, 8)?;
+    alarm_list(m)
 }
 
 #[cfg(test)]
@@ -206,5 +221,16 @@ mod tests {
         .unwrap();
         assert_eq!(alarms.len(), 2);
         assert!(alarms[0].is_set() && !alarms[1].is_set());
+    }
+
+    #[test]
+    fn enabled_alarms() {
+        assert_eq!(s5f7().to_string(), "S5F7 W .");
+        let alarms =
+            parse_s5f8(&sml(r#"S5F8 <L [1] <L [3] <B 0x04> <U4 7> <A "door">>>"#)).unwrap();
+        assert_eq!(
+            (alarms[0].alid.clone(), alarms[0].is_set()),
+            (Id::from(7u8), false)
+        );
     }
 }

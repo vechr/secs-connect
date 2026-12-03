@@ -13,6 +13,22 @@ pub enum AckKind {
     Onlack,
     /// S2F16: new equipment constants.
     Eac,
+    /// S2F22: remote command.
+    Cmda,
+    /// S2F24: trace initialize.
+    Tiaack,
+    /// S2F40: multi-block grant.
+    Grant,
+    /// S2F44: reset spooling.
+    Rspack,
+    /// S2F44: one stream of a reset spooling request.
+    Strack,
+    /// S2F46: variable limit attributes.
+    Vlaack,
+    /// S2F46: one variable of a limit attribute request.
+    Lvack,
+    /// S2F46: one limit of a variable.
+    Limitack,
     /// S2F32: date and time set.
     Tiack,
     /// S2F34: define report.
@@ -27,8 +43,12 @@ pub enum AckKind {
     Cpack,
     /// S5F2, S5F4: alarm.
     Ackc5,
-    /// S6F12: event report.
+    /// S6F2, S6F12, S6F14: trace data, event report.
     Ackc6,
+    /// S6F6: multi-block grant.
+    Grant6,
+    /// S6F24: request spooled data.
+    Rsda,
     /// S7F4, S7F18: process program.
     Ackc7,
     /// S7F2: process program load grant.
@@ -45,6 +65,14 @@ impl AckKind {
             AckKind::Oflack => "OFLACK",
             AckKind::Onlack => "ONLACK",
             AckKind::Eac => "EAC",
+            AckKind::Cmda => "CMDA",
+            AckKind::Tiaack => "TIAACK",
+            AckKind::Grant => "GRANT",
+            AckKind::Rspack => "RSPACK",
+            AckKind::Strack => "STRACK",
+            AckKind::Vlaack => "VLAACK",
+            AckKind::Lvack => "LVACK",
+            AckKind::Limitack => "LIMITACK",
             AckKind::Tiack => "TIACK",
             AckKind::Drack => "DRACK",
             AckKind::Lrack => "LRACK",
@@ -53,6 +81,8 @@ impl AckKind {
             AckKind::Cpack => "CPACK",
             AckKind::Ackc5 => "ACKC5",
             AckKind::Ackc6 => "ACKC6",
+            AckKind::Grant6 => "GRANT6",
+            AckKind::Rsda => "RSDA",
             AckKind::Ackc7 => "ACKC7",
             AckKind::Ppgnt => "PPGNT",
             AckKind::Ackc10 => "ACKC10",
@@ -67,6 +97,25 @@ impl AckKind {
             (Cpack, 2) => "illegal value for the parameter",
             (Cpack, 3) => "illegal format for the parameter",
             (Cpack, _) => "error",
+            (Strack, 1) => "spooling not allowed for the stream",
+            (Strack, 2) => "stream unknown",
+            (Strack, 3) => "unknown function for the stream",
+            (Strack, 4) => "secondary function given for the stream",
+            (Strack, _) => "error",
+            (Lvack, 1) => "variable does not exist",
+            (Lvack, 2) => "variable has no limits capability",
+            (Lvack, 3) => "variable repeated in the message",
+            (Lvack, 4) => "limit value error, see LIMITACK",
+            (Lvack, _) => "error",
+            (Limitack, 1) => "LIMITID does not exist",
+            (Limitack, 2) => "LIMITID repeated in the message",
+            (Limitack, 3) => "UPPERDB above LIMITMAX",
+            (Limitack, 4) => "LOWERDB below LIMITMIN",
+            (Limitack, 5) => "UPPERDB below LOWERDB",
+            (Limitack, 6) => "illegal format for UPPERDB or LOWERDB",
+            (Limitack, 7) => "ASCII value cannot be translated to a number",
+            (Limitack, 8) => "duplicate limit definition for the variable",
+            (Limitack, _) => "error",
             (_, 0) => "accepted",
             (Commack, 1) => "denied, try again",
             (Onlack, 1) => "online not allowed",
@@ -75,6 +124,23 @@ impl AckKind {
             (Eac, 2) => "denied: busy",
             (Eac, 3) => "denied: at least one constant out of range",
             (Tiack, 1) => "not done",
+            (Cmda, 1) => "command does not exist",
+            (Cmda, 2) => "cannot perform now",
+            (Tiaack, 1) => "too many SVIDs",
+            (Tiaack, 2) => "no more traces allowed",
+            (Tiaack, 3) => "invalid period",
+            (Tiaack, 4) => "unknown SVID",
+            (Tiaack, 5) => "bad REPGSZ",
+            (Grant, 1) => "busy, try again",
+            (Grant, 2) => "no space available",
+            (Grant, 3) => "duplicate DATAID",
+            (Grant6, 1) => "busy, try again",
+            (Grant6, 2) => "not interested",
+            (Rspack, 1) => "spooling setup rejected",
+            (Vlaack, 1) => "limit attribute definition error",
+            (Vlaack, 2) => "cannot perform now",
+            (Rsda, 1) => "denied: busy, try later",
+            (Rsda, 2) => "denied: spooled data does not exist",
             (Drack, 1) => "denied: insufficient space",
             (Drack, 2) => "denied: invalid format",
             (Drack, 3) => "denied: at least one RPTID already defined",
@@ -127,9 +193,14 @@ pub struct Ack {
 }
 
 impl Ack {
-    /// Whether the code is 0, "accepted" (for CPACK, which has no 0, never).
+    /// Whether the code is 0, "accepted" (never for the per-item error codes CPACK, STRACK,
+    /// LVACK and LIMITACK, which have no 0: they come only with an objection).
     pub fn is_ok(self) -> bool {
-        self.code == 0 && self.kind != AckKind::Cpack
+        self.code == 0
+            && !matches!(
+                self.kind,
+                AckKind::Cpack | AckKind::Strack | AckKind::Lvack | AckKind::Limitack
+            )
     }
 
     /// Whether the request will be carried out: [`is_ok`](Ack::is_ok), or the outcomes that
@@ -188,5 +259,26 @@ mod tests {
         assert!(ack(AckKind::Ackc7, 6).is_accepted());
         assert!(!ack(AckKind::Hcack, 1).is_accepted());
         assert!(!ack(AckKind::Cpack, 0).is_ok());
+        assert!(!ack(AckKind::Strack, 0).is_ok());
+        assert!(!ack(AckKind::Lvack, 0).is_ok());
+        assert!(!ack(AckKind::Limitack, 0).is_ok());
+        assert!(ack(AckKind::Tiaack, 0).is_ok());
+    }
+
+    #[test]
+    fn new_codes() {
+        let ack = |kind, code| Ack { kind, code };
+        assert_eq!(
+            ack(AckKind::Tiaack, 3).to_string(),
+            "TIAACK 3 (invalid period)"
+        );
+        assert_eq!(ack(AckKind::Grant, 3).meaning(), "duplicate DATAID");
+        assert_eq!(
+            ack(AckKind::Rsda, 2).meaning(),
+            "denied: spooled data does not exist"
+        );
+        assert_eq!(ack(AckKind::Limitack, 5).meaning(), "UPPERDB below LOWERDB");
+        assert_eq!(ack(AckKind::Strack, 2).meaning(), "stream unknown");
+        assert_eq!(ack(AckKind::Cmda, 0).meaning(), "accepted");
     }
 }
