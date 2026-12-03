@@ -51,6 +51,7 @@ pub mod messages;
 mod reports;
 mod state;
 mod time;
+mod transport;
 
 pub use ack::{Ack, AckKind};
 pub use config::{Clock, GemConfig, InitSteps, Unhandled};
@@ -60,6 +61,7 @@ pub use id::{Id, IdFormat, IdFormats};
 pub use reports::{CollectionEvent, EventLink, Report, ReportDefinition, ReportRegistry};
 pub use state::{CommState, ControlState};
 pub use time::{TimeFormat, format_unix, utc_now};
+pub use transport::{Incoming, Origin, Transport, TransportEvent};
 
 /// Compiles and runs the README examples as doctests, so the documentation cannot drift.
 #[cfg(doctest)]

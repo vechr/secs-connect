@@ -4,10 +4,11 @@
 //! ```text
 //! cargo run -p gem --example gem_host -- 192.168.0.10:5000
 //! cargo run -p gem --example gem_host -- 192.168.0.10:5000 --report 100:1001,1002 --link 2001:100
+//! cargo run -p gem --example gem_host -- 192.168.0.20:4001 --secs1    # SECS-I, terminal server
 //! RUST_LOG=gem=debug,hsms=trace cargo run -p gem --example gem_host -- …
 //! ```
 //!
-//! `--report RPTID:VID,VID…` defines a report, `--link CEID:RPTID,…` links it to an event
+//! `--secs1` speaks SECS-I to a terminal server at the address instead of HSMS. `--report RPTID:VID,VID…` defines a report, `--link CEID:RPTID,…` links it to an event
 //! (both repeatable; IDs as U4). `--device N` sets the device id, `--online` requests
 //! on-line, `--alarms` enables every alarm, `--control SVID` reads the control state.
 
@@ -33,7 +34,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "gem=info,hsms=info".into()),
+                .unwrap_or_else(|_| "gem=info,hsms=info,secs1=info".into()),
         )
         .init();
 
@@ -42,11 +43,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .next()
         .ok_or("usage: gem_host <address:port> [options]")?;
     let mut device = 0u16;
+    let mut secs1 = false;
     let mut config = GemConfig::default();
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
         match arg.as_str() {
             "--device" => device = value()?.parse()?,
+            "--secs1" => secs1 = true,
             "--report" => {
                 let (rptid, vids) = pair(&value()?);
                 config.reports.push(ReportDefinition { rptid, vids });
@@ -62,7 +65,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let transport = hsms::Config::active(address.parse()?, device);
+    let transport: gem::Transport = if secs1 {
+        let link = secs1::Link::TcpClient {
+            remote: address.parse()?,
+        };
+        secs1::Config::host(link, device).into()
+    } else {
+        hsms::Config::active(address.parse()?, device).into()
+    };
     let (host, mut events) = GemHost::start(transport, config).await?;
 
     let printer = tokio::spawn(async move {

@@ -6,7 +6,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::*;
-use gem::{GemEvent, Id, ReportDefinition, Unhandled};
+use gem::{GemEvent, Id, ReportDefinition, TransportEvent, Unhandled};
 use secs2::Item;
 
 async fn host_with_reports(eq: &mut Equipment) -> (gem::GemHost, gem::GemEvents) {
@@ -240,11 +240,17 @@ async fn transport_events_are_passed_on() {
     let mut eq = Equipment::start().await;
     let (host, mut events) = host_with(&eq, |_| {}).await;
     expect_event(&mut events, |e| {
-        matches!(e, GemEvent::Transport(hsms::Event::Connected { .. }))
+        matches!(
+            e,
+            GemEvent::Transport(TransportEvent::Hsms(hsms::Event::Connected { .. }))
+        )
     })
     .await;
     expect_event(&mut events, |e| {
-        matches!(e, GemEvent::Transport(hsms::Event::Selected))
+        matches!(
+            e,
+            GemEvent::Transport(TransportEvent::Hsms(hsms::Event::Selected))
+        )
     })
     .await;
     eq.accept_communications().await;
@@ -252,9 +258,9 @@ async fn transport_events_are_passed_on() {
     expect_event(&mut events, |e| {
         matches!(
             e,
-            GemEvent::Transport(hsms::Event::Disconnected {
+            GemEvent::Transport(TransportEvent::Hsms(hsms::Event::Disconnected {
                 reason: hsms::DisconnectReason::Shutdown
-            })
+            }))
         )
     })
     .await;

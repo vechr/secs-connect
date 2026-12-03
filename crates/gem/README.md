@@ -1,7 +1,30 @@
 # gem
 
 A SECS/GEM (SEMI E30) **host** for one piece of equipment, over HSMS-SS ([`hsms`](../hsms))
-carrying SECS-II messages ([`secs2`](../secs2)).
+or SECS-I ([`secs1`](../secs1)), carrying SECS-II messages ([`secs2`](../secs2)).
+
+The transport is chosen by the configuration given to `GemHost::start`; everything else is
+the same on both:
+
+```rust,no_run
+# async fn run() -> Result<(), gem::Error> {
+use gem::{GemConfig, GemHost};
+
+// HSMS-SS
+let transport = hsms::Config::active("192.168.0.10:5000".parse().unwrap(), 0);
+let (host, events) = GemHost::start(transport, GemConfig::default()).await?;
+
+// SECS-I: an RS-232 tool behind a terminal server (or `secs1::Link::Serial`, feature
+// `serial` of `secs1`; or any stream through `secs1::Secs1::attach` and `GemHost::attach_secs1`)
+let link = secs1::Link::TcpClient { remote: "192.168.0.20:4001".parse().unwrap() };
+let (host, events) = GemHost::start(secs1::Config::host(link, 0), GemConfig::default()).await?;
+# Ok(())
+# }
+```
+
+Over SECS-I, initialization starts when the line opens, since SECS-I has no Select;
+`GemEvent::Transport` carries `TransportEvent::Secs1(..)` events, and primaries passed on as
+`GemEvent::Unhandled` carry the SECS-I header in `incoming.origin`.
 
 - [Quick start](#quick-start)
 - [What happens after connecting](#what-happens-after-connecting)
@@ -175,7 +198,9 @@ Parsers are lenient where equipment legitimately differ (ID width, `B` or `U1` c
 
 | Error | When |
 | ----- | ---- |
-| `Hsms(e)` | transport: not selected, T3, connection lost, Reject, **`Refused(S9Error)`** (the equipment answered with S9F1/3/5/7/11), closed |
+| `Hsms(e)` | HSMS transport: not selected, T3, connection lost, Reject, **`Refused(S9Error)`** (the equipment answered with S9F1/3/5/7/11), closed |
+| `Secs1(e)` | SECS-I transport: not connected, `SendFailed` (retry limit), T3, T4, line lost, `Refused(S9Error)`, closed |
+| `OtherTransport` | `reply`/`abort` given a message received by a host on another transport |
 | `Aborted { stream }` | the equipment answered `SxF0` |
 | `UnexpectedReply { expected, got }` | another message came back |
 | `Format { message, detail }` | the reply's structure is not E5's |
@@ -190,7 +215,8 @@ cargo run -p gem --example gem_host -- 192.168.0.10:5000 \
 ```
 
 prints the initialization steps with their acknowledge codes, then every event report (values
-by VID), alarm and terminal message.
+by VID), alarm and terminal message. Add `--secs1` to speak SECS-I to a terminal server at
+that address instead.
 
 ## How it is tested
 
@@ -201,6 +227,7 @@ by VID), alarm and terminal message.
 | `tests/equipment_messages.rs` | S6F11 acknowledged and named (narrower ID widths too), 50 reports acknowledged while the application reads nothing, no reply without W-bit, malformed reports/alarms, alarms, terminal text, S1F1, Abort vs Forward, S9 failing the named request at once, transport events, the stream ending, drop closes |
 | `tests/requests.rs` | every request: the exact message sent and the reply parsed; abort, wrong shape, T3, ID misfit, after close |
 | `tests/properties.rs` | every parser on arbitrary bodies never panics; IDs round-trip and misfit exactly per format; builders accept exactly the IDs that fit; decoding keeps every value |
+| `tests/secs1.rs` | the host over SECS-I, against a `secs1` line in the equipment role: initialization, a three-block S6F11 decoded and acknowledged, alarms, requests, unhandled primaries aborted, line loss, `start` with a `secs1::Config` over TCP/IP |
 | `tests/interop.rs` | against an independent open-source GEM equipment (Python): full initialization accepted, a collection event decoded with the VIDs defined, an alarm, a host command (HCACK 4 and 1), S6F15, S2F29, an unsupported request refused with S9F5 at once |
 
 Fifteen bugs injected into the GEM layer and the S9 matcher were each caught. The interop test

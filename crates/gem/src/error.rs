@@ -8,8 +8,14 @@ use crate::id::{Id, IdFormat};
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
-    /// The transport failed: not selected, T3, connection lost, rejected, refused with S9, …
+    /// The HSMS transport failed: not selected, T3, connection lost, rejected, refused with
+    /// S9, …
     Hsms(hsms::Error),
+    /// The SECS-I transport failed: not connected, send failed, T3, T4, line lost, refused
+    /// with S9, …
+    Secs1(secs1::Error),
+    /// `reply` or `abort` got a message that came over another transport than this host's.
+    OtherTransport,
     /// The equipment answered with an abort, `SxF0`: it will not handle the message (often
     /// because it is offline or the message is not supported in its current state).
     Aborted {
@@ -47,6 +53,10 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Hsms(e) => e.fmt(f),
+            Error::Secs1(e) => e.fmt(f),
+            Error::OtherTransport => {
+                f.write_str("the message came over another transport than this host's")
+            }
             Error::Aborted { stream } => {
                 write!(f, "the equipment aborted the transaction (S{stream}F0)")
             }
@@ -65,6 +75,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Error::Hsms(e) => Some(e),
+            Error::Secs1(e) => Some(e),
             Error::Encode(e) => Some(e),
             _ => None,
         }
@@ -74,6 +85,12 @@ impl std::error::Error for Error {
 impl From<hsms::Error> for Error {
     fn from(e: hsms::Error) -> Error {
         Error::Hsms(e)
+    }
+}
+
+impl From<secs1::Error> for Error {
+    fn from(e: secs1::Error) -> Error {
+        Error::Secs1(e)
     }
 }
 

@@ -1,0 +1,29 @@
+[package]
+name = "secs1"
+description = "SECS-I (SEMI E4) transport for SECS-II messages over RS-232 or a TCP/IP terminal server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+keywords = ["secs", "gem", "secs-i", "semi", "semiconductor"]
+categories = ["network-programming", "asynchronous", "hardware-support"]
+
+[features]
+# Opens RS-232 ports with `Link::Serial`. Without it, serial lines can still be used through
+# `Secs1::attach` with any serial library's async stream.
+serial = ["dep:tokio-serial"]
+
+[dependencies]
+secs2 = { path = "../secs2" }
+tokio = { version = "1.54", features = ["net", "io-util", "time", "sync", "rt", "macros"] }
+tokio-serial = { version = "5.4", optional = true }
+tracing = "0.1.44"
+
+[dev-dependencies]
+tokio = { version = "1.54", features = ["net", "io-util", "time", "sync", "rt", "rt-multi-thread", "macros", "signal"] }
+proptest = "1.12"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[lints]
+workspace = true

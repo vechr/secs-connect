@@ -10,12 +10,18 @@ them bottom-up as separate crates so a project takes only what it needs:
 | ----- | -------- | ----- | ------ |
 | Message format: items, lists, SxFy, SML text | SEMI E5 (SECS-II) | [`secs2`](crates/secs2) | **done** (phase 1) |
 | Transport over TCP/IP: framing, sessions, timers | SEMI E37 / E37.1 (HSMS-SS) | [`hsms`](crates/hsms) | **done** (phase 2) |
+| Transport over RS-232 or a terminal server: blocks, handshakes, timers | SEMI E4 (SECS-I) | [`secs1`](crates/secs1) | **done** (phase 5) |
 | Behaviour: host-side GEM, event reports, alarms, remote commands | SEMI E30 (GEM) | [`gem`](crates/gem) | **done** (phase 3) |
 | Testing without a machine: a simulated GEM equipment, scripts, faults | E30 / E37, equipment side | [`testkit`](crates/testkit) | **done** (phase 4) |
 
-Scope: **host side, TCP/IP only**. SECS-I (RS-232), HSMS-GS and GEM300 are out of scope.
-The equipment side exists only as `testkit`'s simulator, for testing hosts; it is not a GEM
-equipment implementation to certify.
+Scope: **host side**, over HSMS-SS or SECS-I (RS-232, or a TCP/IP terminal server). HSMS-GS
+and GEM300 are out of scope. The equipment side exists only as `testkit`'s simulator, for
+testing hosts; it is not a GEM equipment implementation to certify. `gem` runs on either
+transport: `GemHost::start` takes an `hsms::Config` or a `secs1::Config`. `testkit`'s
+simulator speaks HSMS only.
+
+**New here? Start with [`docs/getting-started.md`](docs/getting-started.md)**: step by step
+from a simulated tool to your own host and its tests.
 
 ## Quick look
 
@@ -103,7 +109,9 @@ assert_eq!(report.establish_attempts, 2);                    // retried, as E30 
 # }
 ```
 
-To see what a real tool says: `cargo run -p hsms --example probe -- 192.168.0.10:5000 0`, or
+To see what a real tool says: `cargo run -p hsms --example probe -- 192.168.0.10:5000 0`
+(SECS-I: `cargo run -p secs1 --example secs1_probe -- 192.168.0.20:4001 0` through a terminal
+server, or `--features serial … -- COM1 0 --baud 9600`), or
 `cargo run -p gem --example gem_host -- 192.168.0.10:5000 --report 100:1001,1002 --link 2001:100`.
 Without one: `cargo run -p testkit --example equipment` starts a simulated reflow oven on
 `127.0.0.1:5000` to point either at.
@@ -123,6 +131,11 @@ secs-connect/
 │   │   ├── src/            header, frame, config, connection (state machine), event, error
 │   │   ├── tests/          active, passive, transactions, control, robustness, interop
 │   │   └── examples/probe  connect to a tool and print what it says
+│   ├── secs1/              SECS-I transport (tokio; serial ports with feature `serial`)
+│   │   ├── src/            header, block, config, connection (handle, lifecycle),
+│   │   │                   line (block transfer + message protocol), event, error
+│   │   ├── tests/          block_transfer, messages, end_to_end, interop
+│   │   └── examples/secs1_probe  open a line to a tool and print what it says
 │   ├── gem/                GEM host (E30)
 │   │   ├── src/            host (init, dispatch, requests), messages/s1…s10, reports, id, ack
 │   │   ├── tests/          initialization, equipment_messages, requests, properties, interop
@@ -132,8 +145,10 @@ secs-connect/
 │       ├── tests/          model, faults, link, gem_host, robustness, interop
 │       └── examples/equipment  a simulated reflow oven to point a host at
 ├── docs/
+│   ├── getting-started.md  step-by-step guide: first run, your own host, testing
 │   ├── secs-ii-encoding.md SECS-II, byte by byte
 │   ├── hsms.md             HSMS-SS: frames, codes, timers, state tables
+│   ├── secs1.md            SECS-I: blocks, handshakes, contention, timers
 │   └── gem.md              GEM host: state models, messages, stream 9, interop notes
 └── references/             local third-party material, git-ignored
 ```
@@ -142,7 +157,7 @@ secs-connect/
 
 ```bash
 cargo test                                   # everything, ~30 s
-SECS_INTEROP_PYTHON=.venv/bin/python cargo test -p hsms -p gem -p testkit --test interop
+SECS_INTEROP_PYTHON=.venv/bin/python cargo test -p hsms -p secs1 -p gem -p testkit --test interop
                                              # + an independent Python GEM equipment and host
                                              # (pip install -r crates/gem/tests/interop/requirements.txt)
 cargo test --release -- --ignored            # + soak tests: millions of random/mutated inputs

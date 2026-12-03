@@ -1,9 +1,10 @@
-//! [`GemHost`]: a GEM host on top of an HSMS-SS connection.
+//! [`GemHost`]: a GEM host on top of an HSMS-SS connection or a SECS-I line.
 //!
 //! A dispatcher task reads the connection's events. It answers what the GEM layer owns —
 //! event reports (S6F11), alarms (S5F1), terminal text (S10F1), the equipment's S1F13 and
 //! S1F1 — **before** handing them to the application, so a slow application never makes the
-//! equipment's T3 expire. Every time the connection is selected it runs the initialization
+//! equipment's T3 expire. Every time the connection is selected (HSMS) or the line opens
+//! (SECS-I) it runs the initialization
 //! sequence (establish communications, then the configured steps) in a task of its own.
 //!
 //! The dispatcher and the initialization hold only weak references to the host: when the
@@ -11,7 +12,6 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
-use hsms::{Event, Hsms, Incoming};
 use secs2::{Item, Message};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
@@ -30,6 +30,9 @@ use crate::messages::s10::TerminalText;
 use crate::messages::{s1, s2, s5, s6, s7, s9, s10};
 use crate::reports::{CollectionEvent, EventLink, ReportDefinition, ReportRegistry};
 use crate::state::{CommState, ControlState};
+use crate::transport::{
+    Incoming, Link, LinkEvent, LinkEvents, Transport, TransportEvent, connection_gone,
+};
 
 /// What the GEM host reports. Read them from [`GemEvents`].
 #[derive(Debug, Clone, PartialEq)]
@@ -48,7 +51,8 @@ pub enum GemEvent {
     /// Text from the equipment's terminal, already acknowledged (S10F2).
     Terminal(TerminalText),
     /// A stream 9 error: the equipment could not handle something the host sent. A
-    /// transaction it names has already failed with [`hsms::Error::Refused`].
+    /// transaction it names has already failed with [`hsms::Error::Refused`] (or
+    /// [`secs1::Error::Refused`]).
     EquipmentError(S9Message),
     /// A primary the GEM layer does not handle. With [`Unhandled::Abort`] it has been
     /// answered with `SxF0` when it expected a reply; with [`Unhandled::Forward`] the
@@ -63,7 +67,7 @@ pub enum GemEvent {
         error: String,
     },
     /// A transport event: connected, selected, disconnected, and the unusual ones.
-    Transport(Event),
+    Transport(TransportEvent),
 }
 
 /// The outcome of one initialization step.
@@ -121,7 +125,7 @@ impl GemEvents {
     }
 }
 
-/// A GEM host: one equipment, over HSMS-SS.
+/// A GEM host: one equipment, over HSMS-SS or SECS-I.
 ///
 /// ```no_run
 /// use gem::{EventLink, GemConfig, GemEvent, GemHost, Id, ReportDefinition};
@@ -151,7 +155,7 @@ pub struct GemHost {
 }
 
 struct Shared {
-    hsms: Hsms,
+    link: Link,
     config: GemConfig,
     registry: Mutex<ReportRegistry>,
     comm: watch::Sender<CommState>,
@@ -163,7 +167,7 @@ struct Shared {
 impl std::fmt::Debug for GemHost {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GemHost")
-            .field("hsms", &self.shared.hsms)
+            .field("link", &self.shared.link)
             .field("comm", &*self.shared.comm.borrow())
             .finish_non_exhaustive()
     }
@@ -199,27 +203,54 @@ impl Shared {
 }
 
 impl GemHost {
-    /// Starts the HSMS connection and the GEM host on it.
+    /// Starts the transport, an `hsms::Config` or a `secs1::Config`, and the GEM host on it.
     ///
     /// # Errors
     ///
-    /// [`Error::Hsms`] when the transport configuration is invalid or the passive address
-    /// cannot be bound.
+    /// [`Error::Hsms`] or [`Error::Secs1`] when the transport configuration is invalid or
+    /// its listening address cannot be bound.
     pub async fn start(
-        transport: hsms::Config,
+        transport: impl Into<Transport>,
         config: GemConfig,
     ) -> Result<(GemHost, GemEvents), Error> {
-        let (hsms, events) = Hsms::start(transport).await?;
-        Ok(GemHost::attach(hsms, events, config))
+        Ok(match transport.into() {
+            Transport::Hsms(transport) => {
+                let (hsms, events) = hsms::Hsms::start(transport).await?;
+                GemHost::attach(hsms, events, config)
+            }
+            Transport::Secs1(transport) => {
+                let (secs1, events) = secs1::Secs1::start(transport).await?;
+                GemHost::attach_secs1(secs1, events, config)
+            }
+        })
     }
 
     /// Runs a GEM host on an HSMS connection started elsewhere. Takes over its event
     /// stream; transport events come back as [`GemEvent::Transport`].
-    pub fn attach(hsms: Hsms, events: hsms::Events, config: GemConfig) -> (GemHost, GemEvents) {
+    pub fn attach(
+        hsms: hsms::Hsms,
+        events: hsms::Events,
+        config: GemConfig,
+    ) -> (GemHost, GemEvents) {
+        GemHost::run(Link::Hsms(hsms), LinkEvents::Hsms(events), config)
+    }
+
+    /// Runs a GEM host on a SECS-I line started elsewhere, for instance with
+    /// [`secs1::Secs1::attach`] on a serial port. Takes over its event stream; line events
+    /// come back as [`GemEvent::Transport`].
+    pub fn attach_secs1(
+        secs1: secs1::Secs1,
+        events: secs1::Events,
+        config: GemConfig,
+    ) -> (GemHost, GemEvents) {
+        GemHost::run(Link::Secs1(secs1), LinkEvents::Secs1(events), config)
+    }
+
+    fn run(link: Link, events: LinkEvents, config: GemConfig) -> (GemHost, GemEvents) {
         let (tx, rx) = mpsc::unbounded_channel();
-        let selected = hsms.state() == hsms::State::Selected;
+        let selected = link.is_ready();
         let shared = Arc::new(Shared {
-            hsms,
+            link,
             config,
             registry: Mutex::new(ReportRegistry::default()),
             comm: watch::channel(CommState::NotCommunicating).0,
@@ -230,9 +261,20 @@ impl GemHost {
         (GemHost { shared }, GemEvents { rx })
     }
 
-    /// The HSMS connection, for raw messages and transport state.
-    pub fn hsms(&self) -> &Hsms {
-        &self.shared.hsms
+    /// The HSMS connection, for raw messages and transport state; `None` over SECS-I.
+    pub fn hsms(&self) -> Option<&hsms::Hsms> {
+        match &self.shared.link {
+            Link::Hsms(hsms) => Some(hsms),
+            Link::Secs1(_) => None,
+        }
+    }
+
+    /// The SECS-I line, for raw messages and line state; `None` over HSMS.
+    pub fn secs1(&self) -> Option<&secs1::Secs1> {
+        match &self.shared.link {
+            Link::Secs1(secs1) => Some(secs1),
+            Link::Hsms(_) => None,
+        }
     }
 
     /// The configuration.
@@ -265,54 +307,52 @@ impl GemHost {
     ///
     /// # Errors
     ///
-    /// [`Error::Hsms`] with [`hsms::Error::Closed`] if the host is closed first.
+    /// [`Error::Hsms`] with [`hsms::Error::Closed`] (or [`Error::Secs1`] with
+    /// [`secs1::Error::Closed`]) if the host is closed first.
     pub async fn wait_communicating(&self) -> Result<(), Error> {
         let mut comm = self.comm_state_changes();
-        let mut transport = self.shared.hsms.state_changes();
-        loop {
-            if *comm.borrow_and_update() == CommState::Communicating {
-                return Ok(());
+        let link = &self.shared.link;
+        tokio::select! {
+            biased;
+            reached = comm.wait_for(|c| *c == CommState::Communicating) => {
+                reached.map(|_| ()).map_err(|_| link.closed_error())
             }
-            if *transport.borrow_and_update() == hsms::State::Closed {
-                return Err(Error::Hsms(hsms::Error::Closed));
-            }
-            tokio::select! {
-                changed = comm.changed() => if changed.is_err() { return Err(Error::Hsms(hsms::Error::Closed)) },
-                changed = transport.changed() => if changed.is_err() { return Err(Error::Hsms(hsms::Error::Closed)) },
-            }
+            _ = link.closed() => Err(link.closed_error()),
         }
     }
 
-    /// Closes the connection (Separate.req) for good.
+    /// Closes the connection (HSMS: Separate.req) or the line for good.
     pub async fn close(&self) {
-        self.shared.hsms.close().await;
+        self.shared.link.close().await;
     }
 
     /// Sends any message; with the W-bit, returns the reply.
     ///
     /// # Errors
     ///
-    /// [`Error::Hsms`].
+    /// [`Error::Hsms`] or [`Error::Secs1`].
     pub async fn send(&self, message: Message) -> Result<Option<Message>, Error> {
-        Ok(self.shared.hsms.send(message).await?)
+        self.shared.link.send(message).await
     }
 
     /// Replies to a primary forwarded as [`GemEvent::Unhandled`].
     ///
     /// # Errors
     ///
-    /// [`Error::Hsms`].
+    /// [`Error::Hsms`] or [`Error::Secs1`]; [`Error::OtherTransport`] for a message from
+    /// another host.
     pub async fn reply(&self, to: &Incoming, body: Option<Item>) -> Result<(), Error> {
-        Ok(self.shared.hsms.reply(to, body).await?)
+        self.shared.link.reply(to, body).await
     }
 
     /// Aborts (`SxF0`) a primary forwarded as [`GemEvent::Unhandled`].
     ///
     /// # Errors
     ///
-    /// [`Error::Hsms`].
+    /// [`Error::Hsms`] or [`Error::Secs1`]; [`Error::OtherTransport`] for a message from
+    /// another host.
     pub async fn abort(&self, to: &Incoming) -> Result<(), Error> {
-        Ok(self.shared.hsms.abort(to).await?)
+        self.shared.link.abort(to).await
     }
 
     /// Sends a primary with the W-bit and returns its reply.
@@ -607,7 +647,7 @@ impl GemHost {
 // ---------------------------------------------------------------------------------------
 // The dispatcher.
 
-async fn dispatch(shared: Weak<Shared>, mut events: hsms::Events, already_selected: bool) {
+async fn dispatch(shared: Weak<Shared>, mut events: LinkEvents, already_selected: bool) {
     let mut init: Option<JoinHandle<()>> = None;
     if already_selected {
         init = Some(tokio::spawn(initialize(shared.clone())));
@@ -617,22 +657,22 @@ async fn dispatch(shared: Weak<Shared>, mut events: hsms::Events, already_select
             break;
         };
         match event {
-            Event::Primary(incoming) => handle_primary(&host, incoming).await,
-            Event::Selected => {
+            LinkEvent::Primary(incoming) => handle_primary(&host, incoming).await,
+            LinkEvent::Ready(event) => {
                 if let Some(previous) = init.take() {
                     previous.abort();
                 }
-                host.emit(GemEvent::Transport(Event::Selected));
+                host.emit(GemEvent::Transport(event));
                 init = Some(tokio::spawn(initialize(shared.clone())));
             }
-            Event::Disconnected { reason } => {
+            LinkEvent::Down(event) => {
                 if let Some(running) = init.take() {
                     running.abort();
                 }
                 host.set_comm(CommState::NotCommunicating);
-                host.emit(GemEvent::Transport(Event::Disconnected { reason }));
+                host.emit(GemEvent::Transport(event));
             }
-            other => host.emit(GemEvent::Transport(other)),
+            LinkEvent::Other(event) => host.emit(GemEvent::Transport(event)),
         }
     }
     if let Some(running) = init.take() {
@@ -648,7 +688,7 @@ async fn dispatch(shared: Weak<Shared>, mut events: hsms::Events, already_select
 /// dropped) are only logged: the event is still reported.
 async fn answer(host: &Shared, incoming: &Incoming, body: Item) {
     if incoming.message.w_bit() {
-        if let Err(e) = host.hsms.reply(incoming, Some(body)).await {
+        if let Err(e) = host.link.reply(incoming, Some(body)).await {
             debug!(error = %e, message = %incoming.message.name(), "could not answer");
         }
     }
@@ -707,7 +747,7 @@ async fn handle_primary(host: &Shared, incoming: Incoming) {
         },
         _ => {
             if host.config.unhandled == Unhandled::Abort && m.w_bit() {
-                if let Err(e) = host.hsms.abort(&incoming).await {
+                if let Err(e) = host.link.abort(&incoming).await {
                     debug!(error = %e, "could not abort an unhandled primary");
                 }
             }
@@ -718,15 +758,6 @@ async fn handle_primary(host: &Shared, incoming: Incoming) {
 
 // ---------------------------------------------------------------------------------------
 // Initialization.
-
-/// Whether an error means the connection is gone, so initialization should stop rather than
-/// carry on with the next step.
-fn connection_gone(e: &Error) -> bool {
-    matches!(
-        e,
-        Error::Hsms(hsms::Error::NotSelected | hsms::Error::ConnectionLost | hsms::Error::Closed)
-    )
-}
 
 async fn initialize(shared: Weak<Shared>) {
     let Some(report) = run_initialization(&shared).await else {

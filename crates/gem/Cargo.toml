@@ -12,6 +12,7 @@ categories = ["network-programming", "asynchronous"]
 [dependencies]
 secs2 = { path = "../secs2" }
 hsms = { path = "../hsms" }
+secs1 = { path = "../secs1" }
 tokio = { version = "1.54", features = ["sync", "rt", "time", "macros"] }
 tracing = "0.1.44"
 
